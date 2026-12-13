@@ -52,11 +52,11 @@ class BatchTests(unittest.TestCase):
                     execute_run(db, workspace, run_id, on_result=interrupt)
                 self.assertEqual(send.call_count, 1)
                 resumed = execute_run(db, workspace, run_id)
-                self.assertEqual(resumed, {"completed": 3, "errors": 1, "cache_hits": 0, "requests": 2})
+                self.assertEqual(resumed, {"completed": 3, "errors": 1, "cache_hits": 0, "requests": 2, "degraded": 0})
 
                 (inputs / "labels_external.jsonl").write_text('{"sample_id":"0","binary_label":0}\n')
                 repeated = execute_run(db, workspace, begin_run(db, **settings))
-                self.assertEqual(repeated, {"completed": 3, "errors": 1, "cache_hits": 2, "requests": 0})
+                self.assertEqual(repeated, {"completed": 3, "errors": 1, "cache_hits": 2, "requests": 0, "degraded": 0})
 
                 changed = execute_run(db, workspace, begin_run(db, **{**settings, "prompt": "New rule"}))
-                self.assertEqual(changed, {"completed": 3, "errors": 1, "cache_hits": 0, "requests": 2})
+                self.assertEqual(changed, {"completed": 3, "errors": 1, "cache_hits": 0, "requests": 2, "degraded": 0})

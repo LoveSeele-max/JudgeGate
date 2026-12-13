@@ -26,7 +26,7 @@ PYTHONPATH=src .venv/bin/python -m judgegate \
 
 ## Week 1 批处理
 
-首次导入使用[数据协议](docs/DATASET_PROTOCOL.md)中的 20 对 Dev 和 10 对 Frozen Test 配置。当前可在 Dev 上批量运行 `v1_direct`。
+首次导入使用[数据协议](docs/DATASET_PROTOCOL.md)中的 20 对 Dev 和 10 对 Frozen Test 配置。Dev 支持整图、整图加裁图、整图加裁图与相似度三种配置。视觉工具环境见[服务器说明](docs/SERVER_SETUP.md)。
 
 ```bash
 export JUDGEGATE_WORKSPACE="$HOME/projects/JudgeGate-day0"
@@ -38,3 +38,13 @@ PYTHONPATH=src .venv/bin/python scripts/run_batch.py --resume RUN_ID
 ```
 
 批次快照、每条结果和裁判缓存保存在外部工作区的 `db/judgegate.sqlite`。续跑读取原运行配置，跳过已落库的记录。重复运行相同请求时会建立新运行并复用已缓存的成功结果。模型部署发生变化时用 `--deployment` 指定新的部署标识。
+
+三个版本使用同一份 Dev 输入索引。Week 1 使用下面的命令跑满 20 对。
+
+```bash
+for arm in v1_direct v3_crop_only v4_crop_metric; do
+  PYTHONPATH=src .venv/bin/python scripts/run_batch.py --split dev --arm "$arm" --limit 20
+done
+```
+
+Mask、叠加图、裁图和 DINOv2 数值保存在外部工作区的 `artifacts/`。按运行 ID 与样本 ID 可在 SQLite 中复查判决、证据、降级原因和实际发送的图片布局。

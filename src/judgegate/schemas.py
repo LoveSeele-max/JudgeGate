@@ -24,7 +24,8 @@ class EvalSample(Record):
 
 
 class ToolEvidence(Record):
-    crops: tuple[ImageRef, ImageRef] | None = None
+    crop_sheet: ImageRef | None = None
+    cosine_raw: float | None = Field(default=None, ge=-1, le=1)
     cosine_masked: float | None = Field(default=None, ge=-1, le=1)
 
 

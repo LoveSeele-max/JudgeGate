@@ -26,6 +26,7 @@ class JudgeConfig:
     prompt: str
     image_max_edge: int = 768
     max_attempts: int = 3
+    artifact_root: Path | None = None
 
     def __post_init__(self):
         if self.image_max_edge < 1 or self.max_attempts < 1:
@@ -48,13 +49,22 @@ class VllmJudge:
 
     @staticmethod
     def prepare(sample: EvalSample, evidence: ToolEvidence, config: JudgeConfig) -> JudgmentRequest:
-        if evidence.crops is not None or evidence.cosine_masked is not None:
-            raise ValueError("v1_direct takes only the reference and test images")
-
-        content = [{"type": "text", "text": config.prompt}]
+        prompt = config.prompt
+        attachments = [("Reference", sample.reference, config.dataset_root), ("Test", sample.test, config.dataset_root)]
+        if evidence.crop_sheet is not None:
+            if config.artifact_root is None:
+                raise ValueError("missing artifact directory")
+            attachments.append(("Crops: Reference on the left, Test on the right", evidence.crop_sheet, config.artifact_root))
+            prompt += " Use the labeled crops to inspect the subjects while retaining the full images as context."
+        if evidence.cosine_masked is not None:
+            prompt += (
+                f" DINOv2 cosine similarity after replacing the background with gray: {evidence.cosine_masked:.6f}."
+                " Treat this number as supporting evidence and verify identity from the visible subject details."
+            )
+        content = [{"type": "text", "text": prompt}]
         images = []
-        for role, source in (("Reference", sample.reference), ("Test", sample.test)):
-            data = prepare_image(config.dataset_root, source, config.image_max_edge)
+        for role, source, root in attachments:
+            data = prepare_image(root, source, config.image_max_edge)
             content.extend([
                 {"type": "text", "text": role},
                 {"type": "image_url", "image_url": {
@@ -75,7 +85,7 @@ class VllmJudge:
             "response_format": {"type": "json_object"},
         }
         payload = {"model": config.model, "messages": [{"role": "user", "content": content}], **parameters}
-        summary = {"model": config.model, "prompt": config.prompt, "images": images, "parameters": parameters}
+        summary = {"model": config.model, "prompt": prompt, "images": images, "parameters": parameters}
         return JudgmentRequest(payload=payload, summary=summary)
 
     def send(self, sample_id: str, request: JudgmentRequest, max_attempts: int) -> JudgeResult:

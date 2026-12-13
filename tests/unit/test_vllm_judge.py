@@ -10,6 +10,7 @@ from PIL import Image
 
 from judgegate.datasets.loader import load_inputs
 from judgegate.llm.client import JudgeConfig, VllmJudge
+from judgegate.pipeline.runner import cache_key
 from judgegate.schemas import EvalSample, ToolEvidence
 
 
@@ -97,3 +98,13 @@ class VllmJudgeTests(unittest.TestCase):
         (self.root / "test.png").write_bytes(b"unexpected image")
         with self.assertRaisesRegex(ValueError, "image digest mismatch"):
             self.judge(lambda _: self.fail("sent a request after a digest mismatch"))
+
+    def test_swapping_images_changes_request_cache_key(self):
+        swapped = self.sample.model_copy(update={"reference": self.sample.test, "test": self.sample.reference})
+        first = VllmJudge.prepare(self.sample, ToolEvidence(), self.config)
+        second = VllmJudge.prepare(swapped, ToolEvidence(), self.config)
+        self.assertEqual(first.summary["images"][0]["sent_sha256"], second.summary["images"][1]["sent_sha256"])
+        self.assertNotEqual(
+            cache_key("http://test.invalid/v1", "model", first.payload),
+            cache_key("http://test.invalid/v1", "model", second.payload),
+        )

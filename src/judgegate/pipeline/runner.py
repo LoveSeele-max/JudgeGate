@@ -11,6 +11,7 @@ import httpx2
 
 from judgegate.datasets.loader import load_inputs
 from judgegate.llm.client import JudgeConfig, VllmJudge
+from judgegate.pipeline.evidence import CropTools
 from judgegate.schemas import ToolEvidence
 from judgegate.storage import repository
 
@@ -23,9 +24,9 @@ def cache_key(endpoint, deployment, payload):
     return hashlib.sha256(key_data.encode()).hexdigest()
 
 
-def begin_run(db, *, data, endpoint, model, deployment, prompt, limit):
+def begin_run(db, *, data, endpoint, model, deployment, prompt, limit, arm="v1_direct", tools=None):
     started = datetime.now(timezone.utc)
-    run_id = f"{started:%Y%m%dT%H%M%SZ}_{uuid4().hex[:12]}_v1_direct"
+    run_id = f"{started:%Y%m%dT%H%M%SZ}_{uuid4().hex[:12]}_{arm}"
     index = data / "indexes" / "dev" / "inputs.jsonl"
     index_digest = hashlib.sha256(index.read_bytes()).hexdigest()
     samples = load_inputs(index)
@@ -35,7 +36,7 @@ def begin_run(db, *, data, endpoint, model, deployment, prompt, limit):
         raise ValueError(f"requested {limit} samples, but the Dev index has {len(samples)}")
     config = JudgeConfig(dataset_root=data, model=model, prompt=prompt)
     snapshot = {
-        "arm": "v1_direct",
+        "arm": arm,
         "split": "dev",
         "started_at": started.isoformat(),
         "dataset_root": str(data),
@@ -48,6 +49,7 @@ def begin_run(db, *, data, endpoint, model, deployment, prompt, limit):
         "image_max_edge": config.image_max_edge,
         "max_attempts": config.max_attempts,
         "timeout_seconds": 90.0,
+        "tools": tools,
     }
     repository.create_run(db, run_id, snapshot)
     return run_id
@@ -62,10 +64,10 @@ def execute_run(db, workspace, run_id, *, api_key=None, on_result=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError(f"run is already active: {run_id}") from error
-        return _execute(db, run_id, snapshot, api_key, on_result)
+        return _execute(db, workspace, run_id, snapshot, api_key, on_result)
 
 
-def _execute(db, run_id, snapshot, api_key, on_result):
+def _execute(db, workspace, run_id, snapshot, api_key, on_result):
     data = Path(snapshot["dataset_root"])
     index = data / "indexes" / "dev" / "inputs.jsonl"
     if hashlib.sha256(index.read_bytes()).hexdigest() != snapshot["index_sha256"]:
@@ -75,7 +77,9 @@ def _execute(db, run_id, snapshot, api_key, on_result):
     config = JudgeConfig(
         dataset_root=data, model=snapshot["model"], prompt=snapshot["prompt"],
         image_max_edge=snapshot["image_max_edge"], max_attempts=snapshot["max_attempts"],
+        artifact_root=workspace / "artifacts",
     )
+    tools = CropTools(workspace, snapshot) if snapshot["arm"] != "v1_direct" else None
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     with httpx2.Client(
         base_url=snapshot["endpoint"].rstrip("/") + "/", timeout=snapshot["timeout_seconds"],
@@ -85,15 +89,22 @@ def _execute(db, run_id, snapshot, api_key, on_result):
         for sample_id in snapshot["sample_ids"]:
             if sample_id in completed:
                 continue
-            status = _evaluate(db, run_id, samples[sample_id], judge, config, snapshot)
+            status = _evaluate(db, run_id, samples[sample_id], judge, config, snapshot, tools)
             if on_result is not None:
                 on_result(sample_id, status)
     return repository.complete_run(db, run_id, datetime.now(timezone.utc).isoformat())
 
 
-def _evaluate(db, run_id, sample, judge, config, snapshot):
+def _evaluate(db, run_id, sample, judge, config, snapshot, tools):
+    trace = {}
+    evidence = ToolEvidence()
+    if tools is not None:
+        try:
+            evidence = tools.build(sample, trace)
+        except (ImportError, OSError, ValueError) as error:
+            trace["degradation"] = {"actual_arm": "v1_direct", "reason": str(error)}
     try:
-        request = judge.prepare(sample, ToolEvidence(), config)
+        request = judge.prepare(sample, evidence, config)
     except (OSError, ValueError) as error:
         repository.save_result(
             db, run_id, sample.sample_id, "ERROR", None,
@@ -109,8 +120,13 @@ def _evaluate(db, run_id, sample, judge, config, snapshot):
     else:
         result = {**cached, "sample_id": sample.sample_id}
         calls = 0
+    request_summary = request.summary if tools is None else {
+        **request.summary,
+        "actual_arm": trace.get("degradation", {}).get("actual_arm", snapshot["arm"]),
+        "tools": trace,
+    }
     repository.save_result(
-        db, run_id, sample.sample_id, result["status"], request.summary, result,
+        db, run_id, sample.sample_id, result["status"], request_summary, result,
         key=key, hit=cached is not None, request_count=calls,
     )
     return result["status"]

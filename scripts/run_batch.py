@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from judgegate.llm.client import DEFAULT_PROMPT
+from judgegate.pipeline.evidence import digest, dino_fingerprint
 from judgegate.pipeline.runner import begin_run, execute_run
 from judgegate.storage.repository import open_database
 
@@ -15,20 +16,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=os.environ.get("JUDGEGATE_WORKSPACE"))
     parser.add_argument("--split", choices=["dev"])
-    parser.add_argument("--arm", choices=["v1_direct"])
+    parser.add_argument("--arm", choices=["v1_direct", "v3_crop_only", "v4_crop_metric"])
     parser.add_argument("--limit", type=int)
     parser.add_argument("--resume", metavar="RUN_ID")
     parser.add_argument("--base-url")
     parser.add_argument("--model")
     parser.add_argument("--deployment", help="Change this value when replacing a model behind the same endpoint")
     parser.add_argument("--prompt-file", type=Path)
+    parser.add_argument("--crop-padding", type=float)
     args = parser.parse_args()
     if args.workspace is None:
         parser.error("provide --workspace or set JUDGEGATE_WORKSPACE")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
+    if args.crop_padding is not None and not 0 <= args.crop_padding <= 1:
+        parser.error("--crop-padding must be between 0 and 1")
     if args.resume and any((
         args.split, args.arm, args.limit, args.base_url, args.model, args.deployment, args.prompt_file,
+        args.crop_padding is not None,
     )):
         parser.error("--resume reads the original run settings; supply only --workspace and --resume")
 
@@ -45,10 +50,31 @@ def main():
                 prompt = args.prompt_file.read_text(encoding="utf-8").strip() if args.prompt_file else DEFAULT_PROMPT
                 if not prompt:
                     parser.error("the judgment prompt must be nonempty")
+                arm = args.arm or "v1_direct"
+                tools = None
+                if arm != "v1_direct":
+                    weights = workspace / "models" / "rmbg-1.4" / "model.onnx"
+                    try:
+                        fingerprint = digest(weights)
+                    except OSError:
+                        fingerprint = None
+                    tools = {
+                        "rmbg_weights": str(weights),
+                        "rmbg_sha256": fingerprint,
+                        "threshold": 0.5,
+                        "crop_padding": 0.1 if args.crop_padding is None else args.crop_padding,
+                    }
+                if arm == "v4_crop_metric":
+                    dino = workspace / "models" / "dinov2-small"
+                    try:
+                        fingerprint = dino_fingerprint(dino)
+                    except OSError:
+                        fingerprint = None
+                    tools.update(dino_weights=str(dino), dino_sha256=fingerprint, background_gray=127)
                 run_id = begin_run(
                     db, data=workspace / "datasets" / "subjects2k" / "week1",
                     endpoint=endpoint, model=model, deployment=args.deployment or model,
-                    prompt=prompt, limit=args.limit,
+                    prompt=prompt, limit=args.limit, arm=arm, tools=tools,
                 )
             print(json.dumps({"run_id": run_id}), flush=True)
             summary = execute_run(
@@ -61,7 +87,7 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps({
-        "run_id": run_id, **summary, "degraded": 0,
+        "run_id": run_id, **summary,
         "elapsed_seconds": round(time.monotonic() - started, 3),
     }))
     return int(summary["errors"] > 0)

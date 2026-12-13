@@ -85,7 +85,8 @@ def complete_run(db, run_id, finished_at):
         """SELECT COUNT(*) AS completed,
                   COALESCE(SUM(status = 'ERROR'), 0) AS errors,
                   COALESCE(SUM(cache_hit), 0) AS cache_hits,
-                  COALESCE(SUM(request_count), 0) AS requests
+                  COALESCE(SUM(request_count), 0) AS requests,
+                  COALESCE(SUM(json_type(request, '$.tools.degradation') IS NOT NULL), 0) AS degraded
            FROM run_results WHERE run_id = ?""",
         (run_id,),
     ).fetchone()
