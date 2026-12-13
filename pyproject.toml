@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "judgegate"
+version = "0.1.0"
+description = "A regression workbench for image subject identity judgments."
+readme = "README.md"
+requires-python = ">=3.11"
+
+[project.optional-dependencies]
+day0 = ["datasets==5.2.0", "Pillow==13.0.0", "httpx2==2.18.1", "pydantic==2.14.4"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false

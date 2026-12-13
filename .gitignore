@@ -1,0 +1,33 @@
+# Local environment and credentials
+.venv/
+.env
+.env.*
+!.env.example
+
+# Python and notebooks
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+*.egg-info/
+/build/
+/dist/
+
+# Local datasets, weights and experiment outputs
+/data/
+/datasets/
+/day0/
+/db/
+/models/
+/experiments/
+/runs/
+/artifacts/
+/cache/
+/logs/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
