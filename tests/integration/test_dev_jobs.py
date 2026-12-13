@@ -16,8 +16,8 @@ from PIL import Image
 from streamlit.testing.v1 import AppTest
 
 from judgegate.metrics.evaluation import binary_metrics
-from judgegate.metrics.runs import run_rows
-from judgegate.pipeline.dev_jobs import dev_data, submit_rerun, web_jobs, worker_active
+from judgegate.metrics.runs import run_costs, run_rows
+from judgegate.pipeline.dev_jobs import dev_data, retry_failed_job, submit_rerun, web_jobs, worker_active
 from judgegate.pipeline.runner import begin_run, execute_run
 from judgegate.storage import repository
 
@@ -26,6 +26,10 @@ class MockModel(BaseHTTPRequestHandler):
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append(payload)
+        reference = payload["messages"][0]["content"][2]["image_url"]["url"]
+        if reference in self.server.unavailable_images:
+            self.send_error(503)
+            return
         body = json.dumps({
             "choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
                 "identity_preserved": True, "evidence": "mock model evidence",
@@ -62,6 +66,8 @@ class DevJobTests(unittest.TestCase):
         self.database = self.workspace / "db" / "judgegate.sqlite"
         server = ThreadingHTTPServer(("127.0.0.1", 0), MockModel)
         server.requests = []
+        server.unavailable_images = set()
+        self.unavailable_images = server.unavailable_images
         self.requests = server.requests
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -93,6 +99,14 @@ class DevJobTests(unittest.TestCase):
             sleep(0.05)
         self.fail((self.workspace / "runs" / run_id / "worker.log").read_text())
 
+    def saved_job(self, run_id):
+        with repository.open_database(self.database, readonly=True) as db:
+            run = db.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            results = db.execute(
+                "SELECT * FROM run_results WHERE run_id = ? ORDER BY sample_id", (run_id,),
+            ).fetchall()
+            return dict(run), [dict(row) for row in results]
+
     def test_concurrent_duplicate_single_and_full_reruns(self):
         with ThreadPoolExecutor(2) as pool:
             ids = list(pool.map(
@@ -111,14 +125,110 @@ class DevJobTests(unittest.TestCase):
             self.assertEqual(repository.run_snapshot(db, self.baseline)["prompt"], "Compare subjects")
         self.assertEqual(len(self.requests), 3)
 
+    def test_app_retries_503_after_service_recovers_and_keeps_failure_evidence(self):
+        app_path = Path(__file__).resolve().parents[2] / "apps/workbench.py"
+        reference = self.requests[1]["messages"][0]["content"][2]["image_url"]["url"]
+        self.unavailable_images.add(reference)
+        prompt = "Mock 503 and recovery"
+        with patch.dict(os.environ, {"JUDGEGATE_WORKSPACE": str(self.workspace)}):
+            app = AppTest.from_file(str(app_path)).run()
+            app.radio[0].set_value("单条 Dev").run()
+            next(item for item in app.selectbox if item.label == "指定 Dev 样本").set_value("b")
+            app.text_area[0].set_value(prompt)
+            next(item for item in app.button if item.label == "提交 Dev 重跑").click().run()
+            failed_id = app.selectbox(key="selected_job").value
+            failed = self.wait_for_job(failed_id)
+            self.assertEqual((failed["errors"], failed["requests"]), (1, 3))
+            original = self.saved_job(failed_id)
+            self.assertEqual([attempt["status_code"] for attempt in json.loads(original[1][0]["result"])["attempts"]], [503] * 3)
+
+            self.unavailable_images.clear()
+            self.assertEqual(submit_rerun(self.workspace, self.baseline, prompt, "b"), failed_id)
+            self.assertEqual(len(self.requests), 5)
+            app.run()
+            next(item for item in app.button if item.label == "重试失败样本").click().run()
+            self.assertFalse(app.exception)
+            retry_id = app.selectbox(key="selected_job").value
+            self.assertNotEqual(retry_id, failed_id)
+            retried = self.wait_for_job(retry_id)
+            self.assertEqual((retried["completed"], retried["errors"], retried["requests"]), (1, 0, 1))
+            self.assertEqual(json.loads(retried["snapshot"])["retry_of_run_id"], failed_id)
+            self.assertEqual(self.requests[-1], self.requests[-2])
+            app.run()
+            captions = [item.value for item in app.caption]
+            self.assertIn(f"重试来源 · {failed_id}", captions)
+            self.assertTrue(any("判决成功 1/1 · ERROR 0 · 实际请求 1" in caption for caption in captions))
+            next(item for item in app.button if item.label == "打开新旧结果对比").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.selectbox(key="old_run").value, failed_id)
+            self.assertEqual(app.selectbox(key="new_run").value, retry_id)
+            self.assertTrue(any("503" in warning.value for warning in app.warning))
+            self.assertTrue(any(item.value == "mock model evidence" for item in app.markdown))
+
+        self.assertEqual(self.saved_job(failed_id), original)
+        self.assertEqual(submit_rerun(self.workspace, self.baseline, prompt, "b"), retry_id)
+        with self.assertRaisesRegex(ValueError, "无需重试"):
+            retry_failed_job(self.workspace, retry_id)
+        self.assertEqual(len(self.requests), 6)
+
+    def test_partial_failure_and_concurrent_retry_send_only_failed_sample(self):
+        reference = self.requests[1]["messages"][0]["content"][2]["image_url"]["url"]
+        self.unavailable_images.add(reference)
+        prompt = "Mock partial failure"
+        failed_id = submit_rerun(self.workspace, self.baseline, prompt)
+        failed = self.wait_for_job(failed_id)
+        self.assertEqual((failed["completed"], failed["errors"], failed["requests"]), (2, 1, 4))
+        original = self.saved_job(failed_id)
+
+        self.unavailable_images.clear()
+        first_retry_request = len(self.requests)
+        with ThreadPoolExecutor(4) as pool:
+            retry_ids = list(pool.map(lambda _: retry_failed_job(self.workspace, failed_id), range(4)))
+        self.assertEqual(len(set(retry_ids)), 1)
+        retry_id = retry_ids[0]
+        retried = self.wait_for_job(retry_id)
+        self.assertEqual((retried["completed"], retried["errors"], retried["requests"], retried["reused"]), (2, 0, 1, 1))
+        self.assertEqual(self.requests[first_retry_request:], [self.requests[first_retry_request - 1]])
+        with repository.open_database(self.database, readonly=True) as db:
+            _, rows = run_rows(db, retry_id, self.data)
+            self.assertEqual(len(web_jobs(db)), 2)
+        saved_success = rows[0]
+        self.assertEqual(saved_success["request"]["reused_from_run_id"], failed_id)
+        self.assertEqual(saved_success["result"], json.loads(original[1][0]["result"]))
+        costs = run_costs(rows)
+        self.assertEqual((costs["requests"], costs["tokens"], costs["judge_cache_lookups"]), (1, 10, 1))
+        self.assertEqual(self.saved_job(failed_id), original)
+
+    def test_interrupted_web_job_resumes_same_run_and_skips_saved_sample(self):
+        prompt = "Mock interruption"
+        with patch("judgegate.pipeline.dev_jobs.start_worker"):
+            run_id = submit_rerun(self.workspace, self.baseline, prompt)
+
+        def interrupt(*_):
+            raise InterruptedError
+
+        with repository.open_database(self.database) as db, self.assertRaises(InterruptedError):
+            execute_run(db, self.workspace, run_id, on_result=interrupt)
+        self.assertEqual(len(self.requests), 3)
+        with self.assertRaisesRegex(ValueError, "尚未结束"):
+            retry_failed_job(self.workspace, run_id)
+        self.assertEqual(submit_rerun(self.workspace, self.baseline, prompt), run_id)
+        resumed = self.wait_for_job(run_id)
+        self.assertEqual((resumed["completed"], resumed["requests"]), (2, 2))
+        self.assertEqual(len(self.requests), 4)
+
     def test_rejects_frozen_baseline_and_unknown_sample(self):
         with repository.open_database(self.database) as db:
             snapshot = repository.run_snapshot(db, self.baseline)
-            repository.create_run(db, "frozen-fixture", {**snapshot, "split": "frozen_test"})
+            repository.create_run(db, "frozen-fixture", {
+                **snapshot, "split": "frozen_test", "web_job_key": "frozen-fixture",
+            })
             with self.assertRaisesRegex(ValueError, "only supported Dev"):
                 execute_run(db, self.workspace, "frozen-fixture")
         with self.assertRaisesRegex(ValueError, "Dev"):
             submit_rerun(self.workspace, "frozen-fixture", "Compare subjects")
+        with self.assertRaisesRegex(ValueError, "Dev"):
+            retry_failed_job(self.workspace, "frozen-fixture")
         with self.assertRaisesRegex(ValueError, "Dev"):
             submit_rerun(self.workspace, self.baseline, "Compare subjects", "frozen-only")
         self.assertEqual(len(self.requests), 2)

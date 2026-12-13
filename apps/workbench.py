@@ -17,7 +17,7 @@ from judgegate.metrics.evaluation import (
     compare_predictions,
 )
 from judgegate.metrics.runs import comparison_scope, complete_dev_runs, run_costs
-from judgegate.pipeline.dev_jobs import dev_data, start_worker, submit_rerun, web_jobs, worker_active
+from judgegate.pipeline.dev_jobs import dev_data, retry_failed_job, start_worker, submit_rerun, web_jobs, worker_active
 from judgegate.storage.repository import open_database
 
 
@@ -93,6 +93,9 @@ def job_progress(workspace, database_path):
     run_id = st.selectbox("网页任务", job_ids, key="selected_job")
     job = next(job for job in jobs if job["run_id"] == run_id)
     snapshot = json.loads(job["snapshot"])
+    retry_of = snapshot.get("retry_of_run_id")
+    if retry_of:
+        st.caption(f"重试来源 · {retry_of}")
     total = len(snapshot["sample_ids"])
     active = worker_active(workspace, run_id)
     if job["finished_at"]:
@@ -100,10 +103,29 @@ def job_progress(workspace, database_path):
     else:
         status = "运行中" if active else "已中断或启动失败"
     st.progress(job["completed"] / total, text=f"{status} · {job['completed']}/{total}")
-    st.caption(f"实际请求 {job['requests']} · 裁判缓存命中 {job['cache_hits']} · ERROR {job['errors']}")
+    successful = job["completed"] - job["errors"]
+    st.caption(
+        f"判决成功 {successful}/{total} · ERROR {job['errors']} · 实际请求 {job['requests']} "
+        f"· 复用成功结果 {job['reused']} · 裁判缓存命中 {job['cache_hits']}"
+    )
     if job["finished_at"] and st.button("打开新旧结果对比"):
-        st.session_state["open_comparison"] = (snapshot["baseline_run_id"], run_id)
+        st.session_state["open_comparison"] = (retry_of or snapshot["baseline_run_id"], run_id)
         st.rerun()
+    if job["finished_at"] and job["errors"]:
+        retry = next(
+            (other["run_id"] for other in jobs if json.loads(other["snapshot"]).get("retry_of_run_id") == run_id),
+            None,
+        )
+        if retry:
+            if st.button("查看重试任务", key=f"view_retry_{run_id}"):
+                st.session_state["job_id"] = retry
+                st.rerun()
+        elif st.button("重试失败样本", key=f"retry_{run_id}"):
+            try:
+                st.session_state["job_id"] = retry_failed_job(workspace, run_id)
+                st.rerun()
+            except (OSError, ValueError, sqlite3.Error) as error:
+                st.error(f"重试失败 · {error}")
     if not job["finished_at"] and not active:
         st.caption(f"任务日志位于 runs/{run_id}/worker.log")
         if st.button("继续该任务"):
@@ -286,6 +308,8 @@ with evidence_tab:
                 if reason:
                     st.warning(reason)
             request = detail.get("request") or {}
+            if request.get("reused_from_run_id"):
+                st.caption(f"复用判决来源 · {request['reused_from_run_id']}")
             tool_data = request.get("tools") or {}
             if tool_data.get("degradation"):
                 st.warning(tool_data["degradation"]["reason"])
@@ -321,6 +345,7 @@ with cost_tab:
         cost_rows.append({
             "Run ID": run["run_id"], "版本": run_description(run["run_id"], run["snapshot"]),
             "实际请求": cost["requests"], "重试": cost["retries"],
+            "复用成功结果": cost["reused"],
             "Token": number(cost["tokens"]),
             "裁判缓存命中": f"{cost['judge_cache_hits']}/{cost['judge_cache_lookups']} ({percent(cost['judge_cache_rate'])})" if cost["judge_cache_lookups"] else "N/A",
             "视觉工具缓存命中": f"{cost['tool_cache_hits']}/{cost['tool_cache_lookups']} ({percent(cost['tool_cache_rate'])})" if cost["tool_cache_lookups"] else "N/A",

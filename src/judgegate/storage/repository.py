@@ -49,9 +49,19 @@ def open_database(path: Path, *, readonly=False):
         connection.close()
 
 
-def create_run(db, run_id, snapshot):
+def create_run(db, run_id, snapshot, *, reuse_successes_from=None):
     with db:
         db.execute("INSERT INTO runs (run_id, snapshot) VALUES (?, ?)", (run_id, json.dumps(snapshot)))
+        if reuse_successes_from is not None:
+            db.execute(
+                """INSERT INTO run_results (run_id, sample_id, status, request, result, cache_hit, request_count)
+                   SELECT ?, sample_id, status,
+                          json_set(COALESCE(NULLIF(request, 'null'), '{}'), '$.reused_from_run_id', run_id),
+                          result, 0, 0
+                   FROM run_results
+                   WHERE run_id = ? AND status IN ('PASS', 'FAIL')""",
+                (run_id, reuse_successes_from),
+            )
 
 
 def run_snapshot(db, run_id):

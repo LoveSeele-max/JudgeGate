@@ -98,8 +98,13 @@ def run_costs(rows: list[dict]) -> dict:
     judge_cache_lookups = 0
     tool_cache_hits = 0
     tool_cache_lookups = 0
+    reused = 0
 
     for row in rows:
+        request = row.get("request")
+        if request and request.get("reused_from_run_id"):
+            reused += 1
+            continue
         request_count = row.get("request_count") or 0
         attempts = (row.get("result") or {}).get("attempts") or []
         requests += request_count
@@ -113,19 +118,20 @@ def run_costs(rows: list[dict]) -> dict:
                 token_total += usage["total_tokens"]
                 token_attempts += 1
 
-        if row.get("request") is not None:
+        if request is not None:
             judge_cache_lookups += 1
             judge_cache_hits += bool(row["cache_hit"])
-        tools = ((row.get("request") or {}).get("tools") or {})
+        tools = (request or {}).get("tools") or {}
         for name in ("reference", "test", "crop", "metric"):
             item = tools.get(name)
             if isinstance(item, dict) and "cache_hit" in item:
                 tool_cache_lookups += 1
                 tool_cache_hits += bool(item["cache_hit"])
 
-    attempts_total = sum((row.get("request_count") or 0) for row in rows)
+    attempts_total = requests
     return {
         "requests": requests,
+        "reused": reused,
         "retries": retries,
         "tokens": token_total if token_attempts == attempts_total else None,
         "token_attempts": token_attempts,
