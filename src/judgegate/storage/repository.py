@@ -7,7 +7,15 @@ from pathlib import Path
 
 
 @contextmanager
-def open_database(path: Path):
+def open_database(path: Path, *, readonly=False):
+    if readonly:
+        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
+        connection.row_factory = sqlite3.Row
+        try:
+            yield connection
+        finally:
+            connection.close()
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=30)
     connection.row_factory = sqlite3.Row

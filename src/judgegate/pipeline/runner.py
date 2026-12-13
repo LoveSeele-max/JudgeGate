@@ -1,4 +1,4 @@
-"""Run or resume the v1_direct batch on a recorded Dev sample list."""
+"""Run or resume a judgment batch on a recorded Dev sample list."""
 
 import fcntl
 import hashlib
@@ -10,6 +10,7 @@ from uuid import uuid4
 import httpx2
 
 from judgegate.datasets.loader import load_inputs
+from judgegate.experiments import DEV_ARMS, prompt_revision
 from judgegate.llm.client import JudgeConfig, VllmJudge
 from judgegate.pipeline.evidence import CropTools
 from judgegate.schemas import ToolEvidence
@@ -24,9 +25,14 @@ def cache_key(endpoint, deployment, payload):
     return hashlib.sha256(key_data.encode()).hexdigest()
 
 
-def begin_run(db, *, data, endpoint, model, deployment, prompt, limit, arm="v1_direct", tools=None):
+def new_run_id(arm, started):
+    return f"{started:%Y%m%dT%H%M%SZ}_{uuid4().hex[:12]}_{arm}"
+
+
+def begin_run(db, *, data, endpoint, model, deployment, prompt, limit, arm="v1_direct", tools=None,
+              prompt_version=None):
     started = datetime.now(timezone.utc)
-    run_id = f"{started:%Y%m%dT%H%M%SZ}_{uuid4().hex[:12]}_{arm}"
+    run_id = new_run_id(arm, started)
     index = data / "indexes" / "dev" / "inputs.jsonl"
     index_digest = hashlib.sha256(index.read_bytes()).hexdigest()
     samples = load_inputs(index)
@@ -46,6 +52,7 @@ def begin_run(db, *, data, endpoint, model, deployment, prompt, limit, arm="v1_d
         "deployment": deployment,
         "model": config.model,
         "prompt": config.prompt,
+        "prompt_version": prompt_version or prompt_revision(config.prompt),
         "image_max_edge": config.image_max_edge,
         "max_attempts": config.max_attempts,
         "timeout_seconds": 90.0,
@@ -57,6 +64,8 @@ def begin_run(db, *, data, endpoint, model, deployment, prompt, limit, arm="v1_d
 
 def execute_run(db, workspace, run_id, *, api_key=None, on_result=None):
     snapshot = repository.run_snapshot(db, run_id)
+    if snapshot.get("split") != "dev" or snapshot.get("arm") not in DEV_ARMS:
+        raise ValueError("only supported Dev runs can be executed")
     directory = workspace / "runs" / run_id
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / ".lock").open("a") as lock:
@@ -73,6 +82,10 @@ def _execute(db, workspace, run_id, snapshot, api_key, on_result):
     if hashlib.sha256(index.read_bytes()).hexdigest() != snapshot["index_sha256"]:
         raise ValueError("Dev index changed since the start of this run")
     samples = load_inputs(index)
+    if not snapshot["sample_ids"] or any(
+        sample_id not in samples or samples[sample_id].split != "dev" for sample_id in snapshot["sample_ids"]
+    ):
+        raise ValueError("run contains a sample outside the Dev index")
     completed = repository.saved_samples(db, run_id)
     config = JudgeConfig(
         dataset_root=data, model=snapshot["model"], prompt=snapshot["prompt"],

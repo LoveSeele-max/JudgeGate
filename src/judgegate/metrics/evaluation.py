@@ -3,6 +3,17 @@
 import json
 from pathlib import Path
 
+REGRESSION_CHANGES = {
+    "rescued_miss": "纠正漏放",
+    "rescued_false_reject": "纠正误拦",
+    "new_false_reject": "新增误拦",
+    "new_miss": "新增漏放",
+}
+LABEL_MISSING_REASONS = {
+    "missing_external_label_file": "缺少公开标签文件 labels_external.jsonl",
+    "missing_external_label": "公开标签索引缺少该样本",
+}
+
 
 def load_external_labels(path: Path) -> dict[str, dict]:
     labels = {}
@@ -28,17 +39,20 @@ def load_external_labels(path: Path) -> dict[str, dict]:
     return labels
 
 
-def align_predictions(predictions: dict[str, dict], labels: dict[str, dict]) -> list[dict]:
+def align_predictions(predictions: dict[str, dict], labels: dict[str, dict] | None) -> list[dict]:
     """Join by ID, independent of file ordering, retaining unmatched predictions."""
     rows = []
+    available = labels or {}
     for sample_id, prediction in predictions.items():
-        label_record = labels.get(sample_id)
+        label_record = available.get(sample_id)
         row = {"sample_id": sample_id, **prediction}
         row["label"] = label_record.get("binary_label") if label_record else None
         row["human_votes"] = label_record.get("human_votes") if label_record else None
         row["num_human_votes"] = label_record.get("num_human_votes") if label_record else None
         row["human_agreement"] = label_record.get("human_agreement") if label_record else None
-        row["missing_reason"] = None if label_record else "missing_external_label"
+        row["missing_reason"] = None if label_record else (
+            "missing_external_label_file" if labels is None else "missing_external_label"
+        )
         rows.append(row)
     return rows
 
@@ -74,15 +88,18 @@ def compare_predictions(old_rows: list[dict], new_rows: list[dict]) -> dict:
         raise ValueError("duplicate sample IDs in comparison input")
     details = []
     counts = {name: 0 for name in (
-        "rescued_miss", "new_false_reject", "shared_error", "shared_correct",
-        "old_error", "missing_old", "missing_new", "changed",
+        *REGRESSION_CHANGES, "shared_error", "shared_correct",
+        "old_error", "new_error", "missing_old", "missing_new", "unscored", "changed",
     )}
     for sample_id in sorted(old.keys() | new.keys()):
         before, after = old.get(sample_id), new.get(sample_id)
         if before is None or after is None:
             category = "missing_old" if before is None else "missing_new"
             counts[category] += 1
-            details.append({"sample_id": sample_id, "category": category, "old": before, "new": after})
+            details.append({
+                "sample_id": sample_id, "label": (after or before).get("label"),
+                "category": category, "old": before, "new": after,
+            })
             continue
         label = before.get("label")
         if label != after.get("label"):
@@ -92,7 +109,9 @@ def compare_predictions(old_rows: list[dict], new_rows: list[dict]) -> dict:
             counts["changed"] += 1
         if old_prediction is None:
             category = "old_error"
-        elif label not in (0, 1) or new_prediction not in (0, 1):
+        elif new_prediction is None:
+            category = "new_error"
+        elif label not in (0, 1):
             category = "unscored"
         elif old_prediction == label and new_prediction == label:
             category = "shared_correct"
@@ -104,14 +123,15 @@ def compare_predictions(old_rows: list[dict], new_rows: list[dict]) -> dict:
             category = "shared_error"
         counts[category] = counts.get(category, 0) + 1
         details.append({"sample_id": sample_id, "label": label, "category": category, "old": before, "new": after})
-    comparable = sum(item["category"] not in ("old_error", "missing_old", "missing_new", "unscored") for item in details)
-    counts["comparable"] = comparable
-    counts["net_gain"] = counts.get("rescued_miss", 0) + counts.get("rescued_false_reject", 0) - counts.get("new_false_reject", 0) - counts.get("new_miss", 0)
+    counts["rescued"] = counts["rescued_miss"] + counts["rescued_false_reject"]
+    counts["damaged"] = counts["new_false_reject"] + counts["new_miss"]
+    counts["comparable"] = counts["rescued"] + counts["damaged"] + counts["shared_correct"] + counts["shared_error"]
+    counts["net_gain"] = counts["rescued"] - counts["damaged"]
     counts["strict_new_success"] = sum(
-        item["old"] is not None and item["old"].get("prediction") is not None
-        and item["new"] is not None
-        and item["new"].get("prediction") == item.get("label")
-        and item.get("label") in (0, 1)
-        for item in details
+        row.get("label") in (0, 1)
+        and row.get("prediction") == row["label"]
+        and row.get("status") == ("PASS" if row["label"] == 1 else "FAIL")
+        and not row.get("degraded")
+        for row in new_rows
     )
     return {"counts": counts, "details": details}

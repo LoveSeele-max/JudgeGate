@@ -6,6 +6,7 @@ import os
 import time
 from pathlib import Path
 
+from judgegate.experiments import BASE_PROMPT_VERSION, DEV_ARMS
 from judgegate.llm.client import DEFAULT_PROMPT
 from judgegate.pipeline.evidence import digest, dino_fingerprint
 from judgegate.pipeline.runner import begin_run, execute_run
@@ -16,7 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=os.environ.get("JUDGEGATE_WORKSPACE"))
     parser.add_argument("--split", choices=["dev"])
-    parser.add_argument("--arm", choices=["v1_direct", "v3_crop_only", "v4_crop_metric"])
+    parser.add_argument("--arm", choices=DEV_ARMS)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--resume", metavar="RUN_ID")
     parser.add_argument("--base-url")
@@ -75,6 +76,7 @@ def main():
                     db, data=workspace / "datasets" / "subjects2k" / "week1",
                     endpoint=endpoint, model=model, deployment=args.deployment or model,
                     prompt=prompt, limit=args.limit, arm=arm, tools=tools,
+                    prompt_version=None if args.prompt_file else BASE_PROMPT_VERSION,
                 )
             print(json.dumps({"run_id": run_id}), flush=True)
             summary = execute_run(

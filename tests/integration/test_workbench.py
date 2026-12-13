@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
+from judgegate.experiments import REFERENCE_RUNS, STRICT_RUN, V1_RUN, V3_RUN, V4_RUN
 from judgegate.metrics.evaluation import binary_metrics, compare_predictions
 from judgegate.metrics.runs import complete_dev_runs, run_costs
 
@@ -22,23 +23,18 @@ class RealDevWorkbenchTests(unittest.TestCase):
         with sqlite3.connect(uri, uri=True) as db:
             db.row_factory = sqlite3.Row
             cls.runs = complete_dev_runs(db, cls.data_root)
-        cls.by_arm = {
-            (run["snapshot"]["arm"], "strict" if "same specific subject" in run["snapshot"]["prompt"] else "base"): run
-            for run in cls.runs
-        }
+        cls.by_id = {run["run_id"]: run for run in cls.runs}
 
     def test_four_complete_real_dev_runs_match_expected_scores_and_ledgers(self):
-        self.assertEqual(len(self.runs), 4)
-        v1 = self.by_arm[("v1_direct", "base")]
-        v3 = self.by_arm[("v3_crop_only", "base")]
-        v4 = self.by_arm[("v4_crop_metric", "base")]
-        strict = self.by_arm[("v3_crop_only", "strict")]
+        self.assertLessEqual(REFERENCE_RUNS.keys(), self.by_id.keys())
+        v1, v3, v4, strict = (self.by_id[run_id] for run_id in (V1_RUN, V3_RUN, V4_RUN, STRICT_RUN))
 
         scores = [binary_metrics(run["rows"]) for run in (v1, v3, v4, strict)]
         self.assertEqual([score["accuracy"] for score in scores], [0.5, 0.6, 0.5, 0.5])
         self.assertEqual([score["scored"] for score in scores], [20, 20, 20, 20])
         self.assertEqual([score["fp"] for score in scores], [8, 6, 8, 4])
         self.assertEqual([score["fn"] for score in scores], [2, 2, 2, 6])
+        self.assertEqual([round(score["f1"], 3) for score in scores], [0.500, 0.556, 0.500, 0.167])
 
         v1_to_v3 = compare_predictions(v1["rows"], v3["rows"])["counts"]
         self.assertEqual((v1_to_v3["rescued_miss"], v1_to_v3["new_miss"], v1_to_v3["net_gain"]), (3, 1, 2))
@@ -59,23 +55,27 @@ class RealDevWorkbenchTests(unittest.TestCase):
             app = AppTest.from_file(str(app_path), default_timeout=30).run()
         database_stat_after = (WORKSPACE / "db" / "judgegate.sqlite").stat()
         self.assertEqual(len(app.exception), 0)
-        self.assertEqual(len(app.tabs), 4)
-        self.assertEqual(len(app.dataframe), 5)
+        self.assertIn("实验运行", [tab.label for tab in app.tabs])
+        self.assertEqual(len(app.tabs[0].dataframe), 2)
         self.assertEqual((database_stat_after.st_size, database_stat_after.st_mtime_ns), (database_stat_before.st_size, database_stat_before.st_mtime_ns))
         baseline_picker = next(item for item in app.selectbox if item.label == "回归基线")
         candidate_picker = next(item for item in app.selectbox if item.label == "候选版本")
-        self.assertEqual(len(baseline_picker.options), 4)
-        self.assertEqual(len(candidate_picker.options), 4)
+        for picker in (baseline_picker, candidate_picker):
+            self.assertLessEqual(REFERENCE_RUNS.keys(), {option.split()[0] for option in picker.options})
         self.assertEqual(sum(type(item).__name__ == "Image" for item in descendants(app.tabs[2])), 8)
 
-        baseline_picker.set_value(self.by_arm[("v1_direct", "base")]["run_id"])
-        candidate_picker.set_value(self.by_arm[("v3_crop_only", "base")]["run_id"])
-        app.run()
-        self.assertEqual(len(app.exception), 0)
-        displayed_metrics = {metric.label: metric.value for metric in app.metric}
-        self.assertEqual(displayed_metrics["救回总数"], "3")
-        self.assertEqual(displayed_metrics["改坏总数"], "1")
-        self.assertEqual(displayed_metrics["净收益"], "2")
+        with patch.dict(os.environ, {"JUDGEGATE_WORKSPACE": str(WORKSPACE)}):
+            for old_id, new_id, expected in (
+                (V1_RUN, V3_RUN, ("3", "1", "2")),
+                (V3_RUN, V4_RUN, ("0", "2", "-2")),
+                (V3_RUN, STRICT_RUN, ("2", "4", "-2")),
+            ):
+                app.selectbox(key="old_run").set_value(old_id)
+                app.selectbox(key="new_run").set_value(new_id)
+                app.run()
+                self.assertFalse(app.exception)
+                displayed = {metric.label: metric.value for metric in app.metric}
+                self.assertEqual(tuple(displayed[label] for label in ("救回总数", "改坏总数", "净收益")), expected)
 
 
 def descendants(element):

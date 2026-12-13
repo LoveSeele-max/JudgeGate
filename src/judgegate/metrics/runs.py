@@ -8,12 +8,25 @@ from judgegate.metrics.evaluation import align_predictions, load_external_labels
 from judgegate.storage import repository
 
 
+def comparison_scope(old_snapshot, old_rows, new_snapshot, new_rows):
+    """Compare a scoped web rerun on the requested samples shared with its baseline."""
+    if not new_snapshot.get("web_job_key"):
+        return old_rows, new_rows
+    old_ids, new_ids = set(old_snapshot["sample_ids"]), set(new_snapshot["sample_ids"])
+    if new_ids < old_ids:
+        old_rows = [row for row in old_rows if row["sample_id"] in new_ids]
+    return old_rows, new_rows
+
+
 def run_rows(db, run_id: str, data_root: Path) -> tuple[dict, list[dict]]:
     snapshot = repository.run_snapshot(db, run_id)
     if snapshot.get("split") != "dev":
         raise ValueError("Week 2 scoring is limited to Dev runs")
     label_path = data_root / "indexes" / "dev" / "labels_external.jsonl"
-    labels = load_external_labels(label_path)
+    try:
+        labels = load_external_labels(label_path)
+    except FileNotFoundError:
+        labels = None
     samples = load_inputs(data_root / "indexes" / "dev" / "inputs.jsonl")
     saved = db.execute(
         "SELECT sample_id, status, request, result, cache_hit, request_count FROM run_results WHERE run_id = ? ORDER BY sample_id",
@@ -22,14 +35,14 @@ def run_rows(db, run_id: str, data_root: Path) -> tuple[dict, list[dict]]:
     predictions = {}
     for entry in saved:
         result = json.loads(entry["result"])
-        request = json.loads(entry["request"]) if entry["request"] else {}
+        request = json.loads(entry["request"]) if entry["request"] else None
         judgment = result.get("judgment") or {}
-        tools = request.get("tools") or {}
+        tools = (request or {}).get("tools") or {}
         predictions[entry["sample_id"]] = {
             "status": entry["status"],
             "prediction": int(judgment["identity_preserved"]) if "identity_preserved" in judgment else None,
             "evidence": judgment.get("evidence"),
-            "actual_arm": request.get("actual_arm", snapshot.get("arm")),
+            "actual_arm": (request or {}).get("actual_arm", snapshot.get("arm")),
             "request": request,
             "result": result,
             "degraded": "degradation" in tools,
@@ -40,17 +53,17 @@ def run_rows(db, run_id: str, data_root: Path) -> tuple[dict, list[dict]]:
     return snapshot, align_predictions(predictions, labels)
 
 
-def complete_dev_runs(db, data_root: Path) -> list[dict]:
-    """Return finished Dev runs whose saved result IDs match their snapshots."""
+def complete_dev_runs(db, data_root: Path, *, include_web_single=False) -> list[dict]:
+    """List finished full Dev batches and optionally finished single-sample web jobs."""
     expected_dev_ids = set(load_inputs(data_root / "indexes" / "dev" / "inputs.jsonl"))
     records = db.execute(
-        "SELECT run_id, snapshot, finished_at FROM runs ORDER BY run_id DESC"
+        """SELECT run_id, snapshot, finished_at FROM runs
+           WHERE finished_at IS NOT NULL AND json_extract(snapshot, '$.split') = 'dev'
+           ORDER BY run_id DESC"""
     ).fetchall()
     complete = []
     for record in records:
         snapshot = json.loads(record["snapshot"])
-        if snapshot.get("split") != "dev" or not record["finished_at"]:
-            continue
         expected_ids = snapshot.get("sample_ids") or []
         saved_ids = {
             row["sample_id"]
@@ -58,13 +71,17 @@ def complete_dev_runs(db, data_root: Path) -> list[dict]:
                 "SELECT sample_id FROM run_results WHERE run_id = ?", (record["run_id"],)
             )
         }
-        if set(expected_ids) != expected_dev_ids or saved_ids != expected_dev_ids:
+        expected = set(expected_ids)
+        full = expected == expected_dev_ids
+        web_single = include_web_single and snapshot.get("web_job_key") and len(expected) == 1
+        if not expected or not expected <= expected_dev_ids or saved_ids != expected or not (full or web_single):
             continue
         _, rows = run_rows(db, record["run_id"], data_root)
         complete.append({
             "run_id": record["run_id"],
             "snapshot": snapshot,
             "finished_at": record["finished_at"],
+            "full": full,
             "rows": rows,
         })
     return complete
@@ -113,7 +130,7 @@ def run_costs(rows: list[dict]) -> dict:
         "tokens": token_total if token_attempts == attempts_total else None,
         "token_attempts": token_attempts,
         "attempts": attempts_total,
-        "latency_total_seconds": sum(latencies) if latencies else None,
+        "latency_total_seconds": sum(latencies) if latencies and len(latencies) == attempts_total else None,
         "latency_mean_seconds": sum(latencies) / len(latencies) if latencies else None,
         "latency_attempts": len(latencies),
         "judge_cache_hits": judge_cache_hits,

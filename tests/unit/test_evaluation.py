@@ -53,6 +53,21 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(one_class["recall"], 0)
         self.assertEqual(one_class["fail_recall"], 0.5)
 
+    def test_degraded_correct_candidate_is_not_a_strict_success(self):
+        counts = compare_predictions([row("a", 1, 1)], [row("a", 1, 1, degraded=True)])["counts"]
+        self.assertEqual(counts["shared_correct"], 1)
+        self.assertEqual(counts["strict_new_success"], 0)
+
+    def test_correct_candidate_is_a_strict_success_when_the_baseline_errored(self):
+        counts = compare_predictions([row("a", 0, None)], [row("a", 0, 0)])["counts"]
+        self.assertEqual(counts["old_error"], 1)
+        self.assertEqual(counts["strict_new_success"], 1)
+
+    def test_strict_success_uses_all_candidate_rows(self):
+        counts = compare_predictions([], [row("a", 0, 0)])["counts"]
+        self.assertEqual(counts["missing_old"], 1)
+        self.assertEqual(counts["strict_new_success"], 1)
+
     def test_duplicate_labels_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "labels.jsonl"
@@ -104,7 +119,8 @@ class EvaluationTests(unittest.TestCase):
 
 
 def row(sample_id, label, prediction, degraded=False):
-    return {"sample_id": sample_id, "label": label, "prediction": prediction, "status": "ERROR" if prediction is None else "PASS", "degraded": degraded}
+    status = {None: "ERROR", 0: "FAIL", 1: "PASS"}[prediction]
+    return {"sample_id": sample_id, "label": label, "prediction": prediction, "status": status, "degraded": degraded}
 
 
 if __name__ == "__main__":
