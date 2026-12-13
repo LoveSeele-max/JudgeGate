@@ -9,6 +9,7 @@ from judgegate.metrics.evaluation import (
     compare_predictions,
     load_external_labels,
 )
+from judgegate.metrics.runs import run_costs
 
 
 class EvaluationTests(unittest.TestCase):
@@ -65,6 +66,41 @@ class EvaluationTests(unittest.TestCase):
             compare_predictions([row("a", 1, 1), row("a", 1, 0)], [])
         with self.assertRaisesRegex(ValueError, "label mismatch"):
             compare_predictions([row("a", 1, 1)], [row("a", 0, 1)])
+
+    def test_run_costs_excludes_cached_historical_attempts(self):
+        rows = [
+            {
+                "request_count": 2,
+                "cache_hit": False,
+                "request": {"tools": {"reference": {"cache_hit": True}, "crop": {"cache_hit": False}}},
+                "result": {"attempts": [
+                    {"elapsed_seconds": 2, "usage": {"total_tokens": 10}},
+                    {"elapsed_seconds": 4, "usage": {"total_tokens": 20}},
+                ]},
+            },
+            {
+                "request_count": 0,
+                "cache_hit": True,
+                "request": {"tools": {"reference": {"cache_hit": True}}},
+                "result": {"attempts": [{"elapsed_seconds": 90, "usage": {"total_tokens": 900}}]},
+            },
+        ]
+        summary = run_costs(rows)
+        self.assertEqual(summary["requests"], 2)
+        self.assertEqual(summary["retries"], 1)
+        self.assertEqual(summary["tokens"], 30)
+        self.assertEqual(summary["latency_total_seconds"], 6)
+        self.assertEqual(summary["judge_cache_rate"], 0.5)
+        self.assertEqual(summary["tool_cache_hits"], 2)
+        self.assertEqual(summary["tool_cache_lookups"], 3)
+
+    def test_missing_usage_and_latency_are_reported_as_unavailable(self):
+        summary = run_costs([{
+            "request_count": 1, "cache_hit": False, "request": {},
+            "result": {"attempts": [{"elapsed_seconds": 1.2}]},
+        }])
+        self.assertIsNone(summary["tokens"])
+        self.assertEqual(summary["latency_total_seconds"], 1.2)
 
 
 def row(sample_id, label, prediction, degraded=False):
