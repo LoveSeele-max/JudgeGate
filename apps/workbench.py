@@ -75,14 +75,16 @@ for column, run_id, snapshot, metrics in (
         st.subheader(run_id)
         st.caption(f"{snapshot.get('arm')} · {snapshot.get('model')} · {len(snapshot.get('sample_ids', []))} 条")
         st.caption(f"配置：{snapshot.get('tools') or '无视觉工具'} · image_max_edge={snapshot.get('image_max_edge')}")
-        st.write(f"Accuracy {percent(metrics['accuracy'])} · Precision {percent(metrics['precision'])} · Recall {percent(metrics['recall'])} · F1 {percent(metrics['f1'])}")
+        st.write(f"Accuracy {percent(metrics['accuracy'])} · Precision {percent(metrics['precision'])} · PASS Recall {percent(metrics['recall'])} · FAIL Recall {percent(metrics['fail_recall'])} · F1 {percent(metrics['f1'])}")
         st.write(f"可评分 {metrics['scored']} / {metrics['total']} · 标签正 {metrics['positive_labels']} · 标签负 {metrics['negative_labels']} · ERROR {metrics['prediction_errors']} · 降级 {metrics['degraded']}")
         st.write(f"TP {metrics['tp']} · TN {metrics['tn']} · FP {metrics['fp']} · FN {metrics['fn']}")
 
 comparison = compare_predictions(old_rows, new_rows)
 counts = comparison["counts"]
 st.subheader("回归账本")
-st.write(f"可比较 {counts['comparable']} · 救回漏放 {counts.get('rescued_miss', 0)} · 改坏 {counts.get('new_false_reject', 0) + counts.get('new_miss', 0)} · 共同错误 {counts.get('shared_error', 0)} · 共同正确 {counts.get('shared_correct', 0)} · 净变化 {counts['net_gain']}")
+rescued = counts.get("rescued_miss", 0) + counts.get("rescued_false_reject", 0)
+damaged = counts.get("new_false_reject", 0) + counts.get("new_miss", 0)
+st.write(f"可比较 {counts['comparable']} · 救回 {rescued}（漏放 {counts.get('rescued_miss', 0)}，误拦 {counts.get('rescued_false_reject', 0)}）· 改坏 {damaged}（新增误拦 {counts.get('new_false_reject', 0)}，新增漏放 {counts.get('new_miss', 0)}）· 共同错误 {counts.get('shared_error', 0)} · 共同正确 {counts.get('shared_correct', 0)} · 净变化 {counts['net_gain']}")
 categories = sorted({item["category"] for item in comparison["details"]})
 selected = st.multiselect("按账本类别筛选", categories, default=categories)
 visible = [item for item in comparison["details"] if item["category"] in selected]
@@ -96,7 +98,7 @@ st.dataframe([
         "新工具状态": item.get("new", {}).get("actual_arm") if item.get("new") else None,
     }
     for item in visible
-], use_container_width=True, hide_index=True)
+], width="stretch", hide_index=True)
 
 sample_options = [item["sample_id"] for item in visible]
 if sample_options:
@@ -118,7 +120,7 @@ if sample_options:
                 st.markdown(f"**{title}**")
                 image_path = (data_root / image_ref.path).resolve()
                 if image_path.is_relative_to(data_root.resolve()) and image_path.is_file():
-                    st.image(str(image_path), use_container_width=True)
+                    st.image(str(image_path), width="stretch")
                 else:
                     st.warning("原图缺失或路径无效。")
         for title, detail in ((old_id, old_row), (new_id, new_row)):

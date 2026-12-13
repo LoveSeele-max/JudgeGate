@@ -52,6 +52,7 @@ def binary_metrics(rows: list[dict]) -> dict:
     count = len(scored)
     precision = tp / (tp + fp) if tp + fp else 0.0
     recall = tp / (tp + fn) if tp + fn else 0.0
+    fail_recall = tn / (tn + fp) if tn + fp else 0.0
     return {
         "total": len(rows), "scored": count,
         "unscored": len(rows) - count,
@@ -59,7 +60,7 @@ def binary_metrics(rows: list[dict]) -> dict:
         "negative_labels": sum(row.get("label") == 0 for row in rows),
         "prediction_errors": sum(row.get("status") == "ERROR" for row in rows),
         "accuracy": (tp + tn) / count if count else None,
-        "precision": precision, "recall": recall,
+        "precision": precision, "recall": recall, "fail_recall": fail_recall,
         "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0.0,
         "tp": tp, "tn": tn, "fp": fp, "fn": fn,
         "degraded": sum(bool(row.get("degraded")) for row in rows),

@@ -50,6 +50,7 @@ class EvaluationTests(unittest.TestCase):
         one_class = binary_metrics([row("a", 0, 0), row("b", 0, 1)])
         self.assertEqual((one_class["tn"], one_class["fp"]), (1, 1))
         self.assertEqual(one_class["recall"], 0)
+        self.assertEqual(one_class["fail_recall"], 0.5)
 
     def test_duplicate_labels_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

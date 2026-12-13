@@ -1,0 +1,1 @@
+Does the Test image preserve the identity of the main subject in Reference? Use visible subject details. Return JSON with a boolean "identity_preserved" and a short nonempty text field "evidence".

@@ -36,7 +36,7 @@ def main() -> int:
         f"| Prompt | {json.dumps(old_snapshot['prompt'], ensure_ascii=False)} | {json.dumps(new_snapshot['prompt'], ensure_ascii=False)} |",
         f"| 样本数 / 可评分 | {old_metrics['total']} / {old_metrics['scored']} | {new_metrics['total']} / {new_metrics['scored']} |",
         f"| Accuracy | {fmt(old_metrics['accuracy'])} | {fmt(new_metrics['accuracy'])} |",
-        f"| Precision / Recall / F1 | {fmt(old_metrics['precision'])} / {fmt(old_metrics['recall'])} / {fmt(old_metrics['f1'])} | {fmt(new_metrics['precision'])} / {fmt(new_metrics['recall'])} / {fmt(new_metrics['f1'])} |",
+        f"| Precision / PASS Recall / FAIL Recall / F1 | {fmt(old_metrics['precision'])} / {fmt(old_metrics['recall'])} / {fmt(old_metrics['fail_recall'])} / {fmt(old_metrics['f1'])} | {fmt(new_metrics['precision'])} / {fmt(new_metrics['recall'])} / {fmt(new_metrics['fail_recall'])} / {fmt(new_metrics['f1'])} |",
         f"| TP / TN / FP / FN | {old_metrics['tp']} / {old_metrics['tn']} / {old_metrics['fp']} / {old_metrics['fn']} | {new_metrics['tp']} / {new_metrics['tn']} / {new_metrics['fp']} / {new_metrics['fn']} |",
         f"| 标签正 / 负 | {old_metrics['positive_labels']} / {old_metrics['negative_labels']} | {new_metrics['positive_labels']} / {new_metrics['negative_labels']} |",
         f"| 未评分 / ERROR / 降级 | {old_metrics['unscored']} / {old_metrics['prediction_errors']} / {old_metrics['degraded']} | {new_metrics['unscored']} / {new_metrics['prediction_errors']} / {new_metrics['degraded']} |",

@@ -1,0 +1,3 @@
+Does the Test image preserve the identity of the main subject in Reference? Use visible subject details. Return JSON with a boolean "identity_preserved" and a short nonempty text field "evidence".
+
+Judge whether the images depict the same specific subject. Shared category, color, style, or general appearance alone is insufficient to establish identity. Compare distinctive structural details and their relative arrangement, accounting for changes in viewpoint, lighting, pose, and occlusion.
