@@ -1,4 +1,4 @@
-"""Import a small, revision-pinned Subjects2k Dev sample for Day 0."""
+"""Import a revision-pinned Subjects2k sample with optional Frozen Test."""
 
 import argparse
 import hashlib
@@ -51,7 +51,46 @@ def write_jsonl(path, records):
     path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
 
 
-def prepare(output, limit):
+def write_splits(staged, inputs, labels, frozen_count, baseline_path):
+    from judgegate.datasets.loader import load_inputs
+    from judgegate.datasets.split import split_samples
+    from judgegate.schemas import EvalSample
+
+    baseline = load_inputs(baseline_path)
+    if not baseline:
+        raise ValueError("Dev baseline is empty")
+    samples = [EvalSample.model_validate(row) for row in inputs]
+    assignments = split_samples(samples, frozen_count, baseline)
+    splits = {}
+    label_by_id = {label["sample_id"]: label for label in labels}
+    for name in ("dev", "frozen_test"):
+        directory = staged / "indexes" / name
+        directory.mkdir()
+        rows = [{**row, "split": name} for row in inputs if assignments[row["sample_id"]] == name]
+        ids = [row["sample_id"] for row in rows]
+        files = {"inputs.jsonl": rows, "labels_external.jsonl": [label_by_id[sample_id] for sample_id in ids]}
+        for filename, content in files.items():
+            write_jsonl(directory / filename, content)
+        splits[name] = {
+            "samples": len(ids),
+            "image_files": 2 * len(ids),
+            "sample_ids": ids,
+            "index_sha256": {
+                filename: hashlib.sha256((directory / filename).read_bytes()).hexdigest() for filename in files
+            },
+        }
+    split_manifest = {
+        "method": "source order with pair_id and image SHA-256 connected groups",
+        "baseline_dev_ids": list(baseline),
+        "splits": splits,
+    }
+    (staged / "manifests" / "split_manifest.json").write_text(
+        json.dumps(split_manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    return {name: split["samples"] for name, split in splits.items()}
+
+
+def prepare(output, limit, *, frozen_count=0, baseline_path=None):
     if output.exists():
         raise FileExistsError(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -66,7 +105,7 @@ def prepare(output, limit):
         inputs, labels, issues = [], [], []
         seen = set()
         for row in rows:
-            pair_id = row["pair_id"]
+            pair_id = row.get("pair_id")
             try:
                 if not isinstance(pair_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", pair_id):
                     raise ValueError("missing or invalid pair_id")
@@ -87,7 +126,7 @@ def prepare(output, limit):
                     (staged / reference_path).unlink(missing_ok=True)
                     (staged / test_path).unlink(missing_ok=True)
                     raise
-            except (OSError, ValueError) as error:
+            except (OSError, KeyError, TypeError, ValueError) as error:
                 issues.append({"pair_id": pair_id, "reason": str(error)})
                 continue
             seen.add(pair_id)
@@ -99,14 +138,20 @@ def prepare(output, limit):
             if len(inputs) == limit:
                 break
 
-        write_jsonl(staged / "indexes" / "inputs.jsonl", inputs)
-        write_jsonl(staged / "indexes" / "labels_external.jsonl", labels)
         write_jsonl(staged / "manifests" / "issues.jsonl", issues)
         manifest = {
             "dataset": DATASET, "revision": REVISION, "source_split": SOURCE_SPLIT,
             "project_split": "dev", "requested": limit, "imported": len(inputs),
             "issues": len(issues), "source_fields": list(rows.features),
         }
+        if frozen_count:
+            if len(inputs) != limit:
+                raise ValueError(f"wanted {limit} complete pairs, found {len(inputs)}")
+            manifest["project_splits"] = write_splits(staged, inputs, labels, frozen_count, baseline_path)
+            del manifest["project_split"]
+        else:
+            write_jsonl(staged / "indexes" / "inputs.jsonl", inputs)
+            write_jsonl(staged / "indexes" / "labels_external.jsonl", labels)
         (staged / "manifests" / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         staged.rename(output)
     print(json.dumps(manifest))
@@ -117,7 +162,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--limit", type=int, default=3)
+    parser.add_argument("--frozen-test-count", type=int, default=0)
+    parser.add_argument("--dev-baseline", type=Path)
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("--limit must be positive")
-    raise SystemExit(0 if prepare(args.output, args.limit) else 1)
+    if not 0 <= args.frozen_test_count < args.limit:
+        parser.error("--frozen-test-count must be nonnegative and smaller than --limit")
+    if bool(args.frozen_test_count) != bool(args.dev_baseline):
+        parser.error("--frozen-test-count and --dev-baseline must be supplied together")
+    try:
+        success = prepare(
+            args.output, args.limit, frozen_count=args.frozen_test_count, baseline_path=args.dev_baseline,
+        )
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    raise SystemExit(0 if success else 1)

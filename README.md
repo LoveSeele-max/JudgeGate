@@ -10,3 +10,31 @@ JudgeGate 计划用 Subjects2k 公开图对评测主体身份判断，并在工�
 Python 源码放在 `src/judgegate/`，执行入口放在 `scripts/`。实验配置与提示词分别放在 `configs/` 和 `prompts/`，测试放在 `tests/`，探索笔记放在 `notebooks/`。
 
 开发沿用已有 `.venv`。本机外部工作区为 `~/projects/JudgeGate-day0/`，存放图像、索引和实验产物。可通过 `.env.example` 中的 `JUDGEGATE_WORKSPACE` 配置工作区路径。模型继续使用现有 Hugging Face 缓存。
+
+## Week 1 单条 Dev 判断
+
+在已导入 Day 0 样本且本机视觉服务可用时运行
+
+```bash
+PYTHONPATH=src .venv/bin/python -m judgegate \
+  --workspace "$HOME/projects/JudgeGate-day0" \
+  --base-url http://127.0.0.1:8000/v1 --model Qwen/Qwen3.8-27B-FP8 \
+  --sample-id subjects2k_000028
+```
+
+终端显示运行 ID、判决和证据。请求摘要、响应和每次尝试保存在外部工作区的 `runs/<run_id>/`。
+
+## Week 1 批处理
+
+首次导入使用[数据协议](docs/DATASET_PROTOCOL.md)中的 20 对 Dev 和 10 对 Frozen Test 配置。当前可在 Dev 上批量运行 `v1_direct`。
+
+```bash
+export JUDGEGATE_WORKSPACE="$HOME/projects/JudgeGate-day0"
+export VLLM_BASE_URL=http://127.0.0.1:8000/v1
+export VLLM_MODEL=Qwen/Qwen3.8-27B-FP8
+
+PYTHONPATH=src .venv/bin/python scripts/run_batch.py --split dev --arm v1_direct --limit 2
+PYTHONPATH=src .venv/bin/python scripts/run_batch.py --resume RUN_ID
+```
+
+批次快照、每条结果和裁判缓存保存在外部工作区的 `db/judgegate.sqlite`。续跑读取原运行配置，跳过已落库的记录。重复运行相同请求时会建立新运行并复用已缓存的成功结果。模型部署发生变化时用 `--deployment` 指定新的部署标识。
