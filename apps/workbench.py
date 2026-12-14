@@ -10,6 +10,7 @@ from pathlib import Path
 import streamlit as st
 
 from judgegate.experiments import DEV_ARMS, STRICT_RUN, V3_RUN, run_description
+from judgegate.demo import load_export
 from judgegate.metrics.evaluation import (
     LABEL_MISSING_REASONS,
     REGRESSION_CHANGES,
@@ -136,7 +137,125 @@ def job_progress(workspace, database_path):
                 st.error(f"启动失败 · {error}")
 
 
+def demo_run_description(run):
+    snapshot = run["snapshot"]
+    return f"{run['run_id']} · {snapshot.get('arm', '历史运行')} · {snapshot.get('model', '模型信息未提供')}"
+
+
+def render_demo(export_path):
+    """Render a read-only replay without opening a project workspace."""
+    try:
+        runs = load_export(export_path)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        st.error(f"演示记录读取失败 · {error}")
+        st.stop()
+    st.title("JudgeGate · 历史实验回放 / DEMO")
+    st.info("历史实验回放 / DEMO · 只读 · 不调用模型、不读取正式数据库、不加载图片")
+    split = st.sidebar.selectbox("数据划分", ["Dev", "Frozen Test"])
+    split_key = "dev" if split == "Dev" else "frozen_test"
+    available = [run for run in runs if run["snapshot"].get("split") == split_key]
+    if not available:
+        st.warning(f"演示记录中没有 {split} 批次。")
+        return
+    by_id = {run["run_id"]: run for run in available}
+    ids = list(by_id)
+    old_id = st.sidebar.selectbox("回归基线", ids, format_func=lambda value: demo_run_description(by_id[value]), key="demo_old")
+    new_id = st.sidebar.selectbox("候选版本", ids, format_func=lambda value: demo_run_description(by_id[value]), key="demo_new")
+    old, new = by_id[old_id], by_id[new_id]
+    old_rows, new_rows = old["rows"], new["rows"]
+    comparison = compare_predictions(old_rows, new_rows)
+    counts = comparison["counts"]
+    overview_tab, regression_tab, evidence_tab, cost_tab = st.tabs(["实验总览", "版本回归", "证据回放", "工程成本"])
+
+    with overview_tab:
+        st.subheader(f"历史 {split} 批次")
+        overview = []
+        for run in available:
+            metrics = binary_metrics(run["rows"])
+            overview.append({
+                "Run ID": run["run_id"], "版本": demo_run_description(run),
+                "样本": metrics["total"], "可评分": metrics["scored"], "Accuracy": percent(metrics["accuracy"]),
+                "Precision": percent(metrics["precision"] if metrics["scored"] else None),
+                "PASS Recall": percent(metrics["recall"] if metrics["scored"] else None),
+                "F1": percent(metrics["f1"] if metrics["scored"] else None),
+                "False PASS": metrics["fp"], "False FAIL": metrics["fn"],
+                "FAIL Recall": percent(metrics["fail_recall"] if metrics["scored"] else None),
+            })
+        st.dataframe(overview, width="stretch", hide_index=True)
+        metrics = binary_metrics(new_rows)
+        if metrics["scored"]:
+            st.dataframe([
+                {"真实标签": "PASS / 1", "预测 PASS": metrics["tp"], "预测 FAIL": metrics["fn"]},
+                {"真实标签": "FAIL / 0", "预测 PASS": metrics["fp"], "预测 FAIL": metrics["tn"]},
+            ], width="content", hide_index=True)
+
+    with regression_tab:
+        st.subheader("回归账本")
+        st.caption("演示包保留真实标签与预测摘要，不提供修改入口。")
+        columns = st.columns(5)
+        columns[0].metric("救回总数", counts["rescued"])
+        columns[1].metric("改坏总数", counts["damaged"])
+        columns[2].metric("净收益", counts["net_gain"])
+        columns[3].metric("共同正确", counts["shared_correct"])
+        columns[4].metric("共同错误", counts["shared_error"])
+        categories = sorted({item["category"] for item in comparison["details"]})
+        selected = st.multiselect("误判与回归筛选", categories, default=categories, key="demo_categories")
+        st.dataframe([
+            {"sample_id": item["sample_id"], "官方标签": item.get("label"),
+             "肯定票 / 总票": vote_summary(item.get("new") or item.get("old")),
+             "旧预测": prediction(item.get("old")), "新预测": prediction(item.get("new")),
+             "分类": REGRESSION_CHANGES.get(item["category"], item["category"])}
+            for item in comparison["details"] if item["category"] in selected
+        ], width="stretch", hide_index=True)
+
+    with evidence_tab:
+        st.subheader("单条证据回放")
+        ids_with_rows = [row["sample_id"] for row in new_rows]
+        selected = st.selectbox("样本", ids_with_rows, key="demo_sample")
+        before = next((row for row in old_rows if row["sample_id"] == selected), None)
+        after = next((row for row in new_rows if row["sample_id"] == selected), None)
+        selected_row = after or before
+        st.caption(f"标签 {selected_row.get('label', 'N/A')} · 肯定票 {vote_summary(selected_row)}")
+        st.warning("演示包未分发第三方原图、Mask、BBox 图片或主体裁图。以下为真实历史请求摘要和模型证据文本。")
+        columns = st.columns(2)
+        for column, run, row in ((columns[0], old, before), (columns[1], new, after)):
+            with column:
+                st.markdown(f"**{demo_run_description(run)}**")
+                if row is None:
+                    st.write("该运行没有此样本结果")
+                    continue
+                st.write(f"判决 {prediction(row)} · 工具臂 {row.get('actual_arm', 'N/A')}")
+                st.write(row.get("evidence") or "无模型判决理由")
+                request = row.get("request") or {}
+                tools = request.get("tools") or {}
+                st.json({
+                    "images": request.get("images", []), "parameters": request.get("parameters", {}),
+                    "tools": {name: detail for name, detail in tools.items() if name in ("reference", "test", "crop", "metric")},
+                    "actual_requests": row.get("request_count", 0),
+                })
+                st.caption(f"实际请求 {row.get('request_count', 0)} · Token {number(run_costs([row]).get('tokens'))}")
+        st.markdown("**Prompt 差异**")
+        st.code("演示包保留请求 Prompt，但此页面不提供编辑或提交。", language="text")
+
+    with cost_tab:
+        st.subheader("工程成本")
+        st.dataframe([
+            {"Run ID": run["run_id"], "版本": demo_run_description(run),
+             "实际请求": run_costs(run["rows"])["requests"], "重试": run_costs(run["rows"])["retries"],
+             "Token": number(run_costs(run["rows"])["tokens"]),
+             "裁判缓存命中": f"{run_costs(run['rows'])['judge_cache_hits']}/{run_costs(run['rows'])['judge_cache_lookups']}",
+             "VLM 延迟合计": seconds(run_costs(run["rows"])["latency_total_seconds"])}
+            for run in available
+        ], width="stretch", hide_index=True)
+        st.caption("成本来自真实历史记录，仅用于回放。演示加载期间没有模型请求。")
+
+
 st.set_page_config(page_title="JudgeGate · 回归工作台", layout="wide")
+demo_value = os.environ.get("JUDGEGATE_DEMO") or os.environ.get("JUDGEGATE_DEMO_EXPORT")
+if demo_value:
+    render_demo(Path(demo_value).expanduser().resolve())
+    st.stop()
+
 st.title("JudgeGate · 回归工作台")
 
 workspace_value = os.environ.get("JUDGEGATE_WORKSPACE")

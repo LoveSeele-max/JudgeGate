@@ -57,6 +57,18 @@ export JUDGEGATE_WORKSPACE="$HOME/judgegate-workspace"
 
 CPU 版 PyTorch 的安装方式和视觉工具的固定权重见[服务器说明](docs/SERVER_SETUP.md)。
 
+### 无 GPU 演示回放
+
+仓库提供一份脱敏的真实历史结果导出 `demo/judgegate_demo.json`。它只包含运行快照摘要、公开标签、预测、模型理由、请求参数和成本字段，不包含原图、裁图、Mask、权重、SQLite、服务器地址或本机路径。演示页面只读，不需要 GPU、vLLM、RMBG、DINOv2 或数据集下载。
+
+```bash
+export PYTHONPATH=src
+export JUDGEGATE_DEMO="$PWD/demo/judgegate_demo.json"
+.venv/bin/streamlit run apps/workbench.py --server.address 127.0.0.1
+```
+
+页面标题会显示“历史实验回放 / DEMO”。可查看实验总览、回归账本、误判筛选、单条文本证据回放和工程成本。由于原图没有随仓库分发，演示证据页会明确显示图片不可用。需要图片回放时，使用下方的已有工作区历史回放。
+
 ### 下载数据和导入公开标签
 
 以下命令用于尚未导入数据的工作区。先按固定 revision 导入 Day 0 的 3 对，再用其索引保留原有 Dev 样本并划分 20/10。导入脚本自动校验人工投票与 80% 门槛，输出输入索引、独立标签索引及摘要，目标目录需为新目录。
@@ -96,6 +108,18 @@ done
 
 连接已有数据库、输入图及工具产物即可回放，回放无需模型端点。Dev 支持编辑 Prompt 副本、提交单条或全量后台任务以及重试失败样本。Frozen Test 页面只读，展示已完成的正式运行和证据。[工作台使用与异常恢复](docs/WEEK2_REPORT.md)
 
+### 已有工作区历史回放
+
+正式数据库、图片和工具证据保存在仓库外。要查看完整原图与 Mask/BBox/裁图证据，设置自己的工作区路径后启动工作台。它不会复制数据到仓库。
+
+```bash
+unset JUDGEGATE_DEMO JUDGEGATE_DEMO_EXPORT
+export JUDGEGATE_WORKSPACE="/path/to/judgegate-workspace"
+.venv/bin/streamlit run apps/workbench.py --server.address 127.0.0.1
+```
+
+指定历史四组快照的回归测试需要额外设置 `JUDGEGATE_HISTORY_WORKSPACE`。没有该变量时，通用工作台测试仍会运行，固定历史快照测试会明确跳过。
+
 ### 运行自动化测试
 
 ```bash
@@ -103,7 +127,7 @@ done
 .venv/bin/python -m unittest discover -s tests/integration
 ```
 
-集成套件包含 Streamlit AppTest、临时 SQLite 和模拟 HTTP 服务。四组历史 Dev 回放测试需要配置包含原始记录的工作区，缺少该数据库时会跳过。新环境仅导入数据可运行模拟测试，完整历史回放还需原工作区的 SQLite 和视觉产物。
+集成套件包含 Streamlit AppTest、临时 SQLite、模拟 HTTP 服务和无 GPU 演示回放。固定历史快照测试需要设置 `JUDGEGATE_HISTORY_WORKSPACE`，缺少时会明确跳过。新环境不需要正式数据库即可运行通用测试和演示测试。
 
 ## 性能复核与报告
 
@@ -127,7 +151,7 @@ done
 | 位置 | 用途 |
 | --- | --- |
 | `src/judgegate/` | 数据、视觉工具、模型调用、流水线、存储与评测 |
-| `scripts/`、`scripts/benchmark/` | 数据导入、执行与对比、Dev 性能采集与汇总 |
+| `scripts/`、`scripts/benchmark/` | 数据导入、执行与对比、脱敏导出、Dev 性能采集与汇总 |
 | `apps/workbench.py` | Streamlit 工作台 |
 | `prompts/`、`tests/` | 版本化 Prompt、单元及集成测试 |
 | `docs/`、`plans/` | 实验记录、协议与历史计划 |
@@ -135,3 +159,5 @@ done
 数据来自 `chaenayo/Subjects2k` 的固定 revision `22d6445550c1b4418110f1bd0f277d75ac1b4bd6`。主裁判为 `Qwen/Qwen3.8-27B-FP8`，前景工具为 `briaai/RMBG-1.4` 与 `facebook/dinov2-small`。[数据来源与固定版本](docs/DATASET_PROTOCOL.md) · [权重来源与摘要](docs/SERVER_SETUP.md)
 
 真实评测依赖外部图像数据、视觉工具权重和可用的多图模型端点。工作区数据库和证据文件独立于 Git 仓库。当前结果来自小样本，性能为共享服务上的单次顺序测量。跨批次实际请求可能得到不同判决，精确复现还取决于服务端部署和依赖环境。[稳定性观察](EVAL_REPORT.md#6-v3-跨批次稳定性观察)
+
+Subjects2k 的 Hugging Face 数据卡标注为 MIT。`facebook/dinov2-small` 标注为 Apache-2.0。`briaai/RMBG-1.4` 使用 BRIA 自有模型许可，并注明 source-available、非商业使用条件。仓库因此只分发固定 revision、样本 ID、脱敏结果和按需获取说明，不分发第三方原图、视觉权重或原始运行数据库。使用前请按对应数据卡和模型许可核对用途。[Subjects2k 数据卡](https://huggingface.co/datasets/chaenayo/Subjects2k) · [RMBG-1.4 模型许可](https://bria.ai/bria-huggingface-model-license-agreement/) · [DINOv2 模型卡](https://huggingface.co/facebook/dinov2-small)

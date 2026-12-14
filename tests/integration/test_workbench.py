@@ -11,10 +11,14 @@ from judgegate.metrics.evaluation import binary_metrics, compare_predictions
 from judgegate.metrics.runs import complete_dev_runs, run_costs
 
 
-WORKSPACE = Path(os.environ.get("JUDGEGATE_WORKSPACE", "~/projects/JudgeGate-day0")).expanduser()
+WORKSPACE = Path(os.environ.get("JUDGEGATE_HISTORY_WORKSPACE", "")).expanduser()
 
 
-@unittest.skipUnless((WORKSPACE / "db" / "judgegate.sqlite").is_file(), "real Dev workspace is unavailable")
+@unittest.skipUnless(
+    os.environ.get("JUDGEGATE_HISTORY_WORKSPACE")
+    and (WORKSPACE / "db" / "judgegate.sqlite").is_file(),
+    "set JUDGEGATE_HISTORY_WORKSPACE to run fixed historical snapshot checks",
+)
 class RealDevWorkbenchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
