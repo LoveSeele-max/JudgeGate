@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 
 [project.optional-dependencies]
+demo = ["streamlit==1.68.0", "pandas==3.1.2", "httpx2==2.18.1", "pydantic==2.14.4", "Pillow==13.0.0", "numpy==2.4.6"]
 day0 = ["datasets==5.2.0", "Pillow==13.0.0", "httpx2==2.18.1", "pydantic==2.14.4"]
 vision = ["numpy==2.4.6", "onnxruntime==1.32.0", "scipy==1.17.1", "torch==2.9.1", "transformers==5.19.0", "safetensors==0.8.0"]
 workbench = ["streamlit==1.68.0", "pandas==3.1.2"]

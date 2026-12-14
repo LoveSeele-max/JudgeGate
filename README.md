@@ -49,25 +49,36 @@ flowchart LR
 
 从仓库根目录执行。以下命令使用 Linux 和 Python 3.11。已有历史工作区时，可直接设置路径并启动工作台。
 
+### 无 GPU 演示回放
+
+仓库提供一份脱敏的真实历史结果导出 `demo/judgegate_demo.json`。它只包含运行快照摘要、公开标签、预测、模型理由、请求参数和成本字段，不包含原图、裁图、Mask、权重、SQLite、服务器地址或本机路径。演示页面只读，不需要 GPU、vLLM、RMBG、DINOv2 或数据集下载。
+
+演示只需要轻量依赖组。它不安装 PyTorch、Transformers、ONNX Runtime、Datasets 或任何模型权重。
+
+```bash
+python3.11 -m venv .venv-demo
+.venv-demo/bin/python -m pip install -e '.[demo]'
+```
+
+```bash
+export PYTHONPATH=src
+export JUDGEGATE_DEMO="$PWD/demo/judgegate_demo.json"
+.venv-demo/bin/streamlit run apps/workbench.py --server.address 127.0.0.1
+```
+
+页面标题会显示“历史实验回放 / DEMO”。可查看实验总览、回归账本、误判筛选、单条文本证据回放和工程成本。由于原图没有随仓库分发，演示证据页会明确显示图片不可用。需要图片回放时，使用下方的已有工作区历史回放。
+
+演示验证范围为 Linux、Python 3.11。项目没有验证原生 Windows 兼容性。
+
+### 完整真实模型评测安装
+
+完整评测还需要数据集客户端、视觉工具依赖和外部权重。CPU 版 PyTorch 的安装方式和视觉工具的固定权重见[服务器说明](docs/SERVER_SETUP.md)。
+
 ```bash
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -e '.[day0,vision,workbench]'
 export JUDGEGATE_WORKSPACE="$HOME/judgegate-workspace"
 ```
-
-CPU 版 PyTorch 的安装方式和视觉工具的固定权重见[服务器说明](docs/SERVER_SETUP.md)。
-
-### 无 GPU 演示回放
-
-仓库提供一份脱敏的真实历史结果导出 `demo/judgegate_demo.json`。它只包含运行快照摘要、公开标签、预测、模型理由、请求参数和成本字段，不包含原图、裁图、Mask、权重、SQLite、服务器地址或本机路径。演示页面只读，不需要 GPU、vLLM、RMBG、DINOv2 或数据集下载。
-
-```bash
-export PYTHONPATH=src
-export JUDGEGATE_DEMO="$PWD/demo/judgegate_demo.json"
-.venv/bin/streamlit run apps/workbench.py --server.address 127.0.0.1
-```
-
-页面标题会显示“历史实验回放 / DEMO”。可查看实验总览、回归账本、误判筛选、单条文本证据回放和工程成本。由于原图没有随仓库分发，演示证据页会明确显示图片不可用。需要图片回放时，使用下方的已有工作区历史回放。
 
 ### 下载数据和导入公开标签
 

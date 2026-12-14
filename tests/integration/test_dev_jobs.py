@@ -48,6 +48,12 @@ class MockModel(BaseHTTPRequestHandler):
 
 class DevJobTests(unittest.TestCase):
     def setUp(self):
+        self._saved_demo_environment = {
+            name: os.environ.get(name) for name in ("JUDGEGATE_DEMO", "JUDGEGATE_DEMO_EXPORT")
+        }
+        for name in self._saved_demo_environment:
+            os.environ.pop(name, None)
+        self.addCleanup(self._restore_demo_environment)
         self.workspace = Path(self.enterContext(TemporaryDirectory()))
         self.data = dev_data(self.workspace)
         self.index = self.data / "indexes" / "dev"
@@ -81,6 +87,13 @@ class DevJobTests(unittest.TestCase):
                 model="mock-model", deployment="mock-deployment", prompt="Compare subjects", limit=None,
             )
             self.assertEqual(execute_run(db, self.workspace, self.baseline)["requests"], 2)
+
+    def _restore_demo_environment(self):
+        for name, value in self._saved_demo_environment.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
     def wait_for_workers(self):
         deadline = monotonic() + 10

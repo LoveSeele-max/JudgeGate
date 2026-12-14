@@ -29,6 +29,10 @@ def demo_row(sample_id, label, prediction, evidence, request_count=1):
 
 
 class DemoWorkbenchTests(unittest.TestCase):
+    @staticmethod
+    def _select(elements, label):
+        return next(item for item in elements if item.label == label)
+
     def test_custom_run_ids_render_without_workspace_or_model(self):
         with tempfile.TemporaryDirectory() as directory:
             export = Path(directory) / "demo.json"
@@ -65,3 +69,33 @@ class DemoWorkbenchTests(unittest.TestCase):
             }))
             with self.assertRaisesRegex(ValueError, "private"):
                 load_export(path)
+
+    def test_real_demo_defaults_reset_filters_and_split_state(self):
+        root = Path(__file__).resolve().parents[2]
+        export = root / "demo" / "judgegate_demo.json"
+        with patch.dict(os.environ, {"JUDGEGATE_DEMO": str(export), "JUDGEGATE_DEMO_EXPORT": ""}, clear=False):
+            app = AppTest.from_file(str(root / "apps/workbench.py"), default_timeout=30).run()
+            self.assertEqual(self._select(app.sidebar.selectbox, "回归基线").value, "20261213T075107Z_e38b51f8b14d_v1_direct")
+            self.assertEqual(self._select(app.sidebar.selectbox, "候选版本").value, "20261213T075150Z_8a8b655e47ce_v3_crop_only")
+            self.assertEqual((app.metric[0].value, app.metric[1].value, app.metric[2].value), ("3", "1", "2"))
+            self.assertEqual(app.dataframe[2].value.shape[0], 20)
+            self.assertIn("基础 Prompt 相同", app.code[0].value)
+
+            self._select(app.sidebar.selectbox, "回归基线").set_value("20261213T075150Z_8a8b655e47ce_v3_crop_only")
+            self._select(app.sidebar.selectbox, "候选版本").set_value("20261213T075323Z_3a15fd0d1a88_v4_crop_metric").run()
+            self.assertEqual(app.dataframe[2].value.shape[0], 20)
+            self.assertEqual((app.metric[0].value, app.metric[1].value, app.metric[2].value), ("0", "2", "-2"))
+
+            self._select(app.sidebar.selectbox, "候选版本").set_value("20261213T094431Z_27cfd6b2a4af_v3_crop_only").run()
+            self.assertEqual(app.dataframe[2].value.shape[0], 20)
+            self.assertEqual((app.metric[0].value, app.metric[1].value, app.metric[2].value), ("2", "4", "-2"))
+            self.assertIn("--- 20261213T075150Z_8a8b655e47ce_v3_crop_only", app.code[0].value)
+            filter_box = next(item for item in app.multiselect if item.label == "误判与回归筛选")
+            self.assertIn("新增误拦", filter_box.options)
+            filter_box.set_value(["new_false_reject"]).run()
+            self.assertEqual(app.dataframe[2].value.shape[0], 4)
+
+            split_box = self._select(app.sidebar.selectbox, "数据划分")
+            split_box.set_value("Frozen Test").run()
+            self.assertEqual(app.dataframe[2].value.shape[0], 10)
+            self.assertEqual(len(next(item for item in app.multiselect if item.label == "误判与回归筛选").value), 2)

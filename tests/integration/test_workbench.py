@@ -55,7 +55,9 @@ class RealDevWorkbenchTests(unittest.TestCase):
     def test_streamlit_app_loads_four_runs_and_comparison_controls(self):
         app_path = Path(__file__).resolve().parents[2] / "apps" / "workbench.py"
         database_stat_before = (WORKSPACE / "db" / "judgegate.sqlite").stat()
-        with patch.dict(os.environ, {"JUDGEGATE_WORKSPACE": str(WORKSPACE)}):
+        with patch.dict(os.environ, {
+            "JUDGEGATE_WORKSPACE": str(WORKSPACE), "JUDGEGATE_DEMO": "", "JUDGEGATE_DEMO_EXPORT": "",
+        }):
             app = AppTest.from_file(str(app_path), default_timeout=30).run()
         database_stat_after = (WORKSPACE / "db" / "judgegate.sqlite").stat()
         self.assertEqual(len(app.exception), 0)
@@ -68,7 +70,9 @@ class RealDevWorkbenchTests(unittest.TestCase):
             self.assertLessEqual(REFERENCE_RUNS.keys(), {option.split()[0] for option in picker.options})
         self.assertEqual(sum(type(item).__name__ == "Image" for item in descendants(app.tabs[2])), 8)
 
-        with patch.dict(os.environ, {"JUDGEGATE_WORKSPACE": str(WORKSPACE)}):
+        with patch.dict(os.environ, {
+            "JUDGEGATE_WORKSPACE": str(WORKSPACE), "JUDGEGATE_DEMO": "", "JUDGEGATE_DEMO_EXPORT": "",
+        }):
             for old_id, new_id, expected in (
                 (V1_RUN, V3_RUN, ("3", "1", "2")),
                 (V3_RUN, V4_RUN, ("0", "2", "-2")),
@@ -80,6 +84,15 @@ class RealDevWorkbenchTests(unittest.TestCase):
                 self.assertFalse(app.exception)
                 displayed = {metric.label: metric.value for metric in app.metric}
                 self.assertEqual(tuple(displayed[label] for label in ("救回总数", "改坏总数", "净收益")), expected)
+                self.assertEqual(app.dataframe[4].value.shape[0], 20)
+
+            filter_box = next(item for item in app.multiselect if item.label == "账本筛选")
+            filter_box.set_value(["new_false_reject"]).run()
+            self.assertEqual(app.dataframe[4].value.shape[0], 4)
+            split_box = next(item for item in app.sidebar.selectbox if item.label == "数据划分")
+            split_box.set_value("Frozen Test").run()
+            self.assertEqual(app.dataframe[4].value.shape[0], 10)
+            self.assertEqual(len(next(item for item in app.multiselect if item.label == "账本筛选").value), 2)
 
 
 def descendants(element):

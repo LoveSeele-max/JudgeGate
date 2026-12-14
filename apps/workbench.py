@@ -1,6 +1,7 @@
 """Streamlit workbench for Dev experiments and read-only evaluation replay."""
 
 import difflib
+import hashlib
 import json
 import os
 import sqlite3
@@ -32,6 +33,59 @@ def number(value):
 
 def seconds(value):
     return "N/A" if value is None else f"{value:.2f} s"
+
+
+CATEGORY_LABELS = {
+    **REGRESSION_CHANGES,
+    "shared_correct": "共同正确",
+    "shared_error": "共同错误",
+    "old_error": "旧版无有效输出",
+    "new_error": "新版无有效输出",
+    "missing_old": "旧版缺少样本",
+    "missing_new": "新版缺少样本",
+    "unscored": "未计分",
+}
+
+
+def category_label(category):
+    return CATEGORY_LABELS.get(category, category)
+
+
+def experiment_label(run):
+    """Use arm and prompt version so labels work with new Run IDs."""
+    snapshot = run["snapshot"]
+    arm = snapshot.get("arm")
+    prompt_version = snapshot.get("prompt_version") or ""
+    prompt_hash = hashlib.sha256((snapshot.get("prompt") or "").encode()).hexdigest()
+    if arm == "v1_direct":
+        return "V1"
+    if arm == "v4_crop_metric":
+        return "V4"
+    if arm == "v3_crop_only" and (
+        prompt_version == "identity_v2_specific_subject"
+        or prompt_hash == "3a65b7581c670425288d440c7825f62879051efcefd5fe3e4895bdc2e611c87e"
+    ):
+        return "严格身份 V3"
+    if arm == "v3_crop_only":
+        return "原版 V3"
+    return arm or "历史运行"
+
+
+def run_option(run):
+    return f"{experiment_label(run)} · {run['run_id']}"
+
+
+def default_comparison_ids(runs):
+    """Prefer V1 to original V3, then choose two distinct available runs."""
+    by_label = {}
+    for run in runs:
+        by_label.setdefault(experiment_label(run), run["run_id"])
+    if "V1" in by_label and "原版 V3" in by_label:
+        return by_label["V1"], by_label["原版 V3"]
+    ids = [run["run_id"] for run in runs]
+    if len(ids) >= 2:
+        return ids[0], ids[1]
+    return (ids[0], ids[0]) if ids else (None, None)
 
 
 def prediction(row):
@@ -139,7 +193,7 @@ def job_progress(workspace, database_path):
 
 def demo_run_description(run):
     snapshot = run["snapshot"]
-    return f"{run['run_id']} · {snapshot.get('arm', '历史运行')} · {snapshot.get('model', '模型信息未提供')}"
+    return f"{run_option(run)} · {snapshot.get('model', '模型信息未提供')}"
 
 
 def render_demo(export_path):
@@ -159,8 +213,17 @@ def render_demo(export_path):
         return
     by_id = {run["run_id"]: run for run in available}
     ids = list(by_id)
-    old_id = st.sidebar.selectbox("回归基线", ids, format_func=lambda value: demo_run_description(by_id[value]), key="demo_old")
-    new_id = st.sidebar.selectbox("候选版本", ids, format_func=lambda value: demo_run_description(by_id[value]), key="demo_new")
+    default_old, default_new = default_comparison_ids(available)
+    if len(ids) == 1:
+        st.sidebar.warning("当前数据划分只有一组可用运行，无法形成版本对比。")
+    old_id = st.sidebar.selectbox(
+        "回归基线", ids, index=ids.index(default_old),
+        format_func=lambda value: demo_run_description(by_id[value]), key=f"demo_old_{split_key}",
+    )
+    new_id = st.sidebar.selectbox(
+        "候选版本", ids, index=ids.index(default_new),
+        format_func=lambda value: demo_run_description(by_id[value]), key=f"demo_new_{split_key}",
+    )
     old, new = by_id[old_id], by_id[new_id]
     old_rows, new_rows = old["rows"], new["rows"]
     comparison = compare_predictions(old_rows, new_rows)
@@ -199,7 +262,10 @@ def render_demo(export_path):
         columns[3].metric("共同正确", counts["shared_correct"])
         columns[4].metric("共同错误", counts["shared_error"])
         categories = sorted({item["category"] for item in comparison["details"]})
-        selected = st.multiselect("误判与回归筛选", categories, default=categories, key="demo_categories")
+        selected = st.multiselect(
+            "误判与回归筛选", categories, default=categories,
+            format_func=category_label, key=f"demo_categories_{split_key}_{old_id}_{new_id}",
+        )
         st.dataframe([
             {"sample_id": item["sample_id"], "官方标签": item.get("label"),
              "肯定票 / 总票": vote_summary(item.get("new") or item.get("old")),
@@ -211,7 +277,7 @@ def render_demo(export_path):
     with evidence_tab:
         st.subheader("单条证据回放")
         ids_with_rows = [row["sample_id"] for row in new_rows]
-        selected = st.selectbox("样本", ids_with_rows, key="demo_sample")
+        selected = st.selectbox("样本", ids_with_rows, key=f"demo_sample_{split_key}_{old_id}_{new_id}")
         before = next((row for row in old_rows if row["sample_id"] == selected), None)
         after = next((row for row in new_rows if row["sample_id"] == selected), None)
         selected_row = after or before
@@ -235,7 +301,13 @@ def render_demo(export_path):
                 })
                 st.caption(f"实际请求 {row.get('request_count', 0)} · Token {number(run_costs([row]).get('tokens'))}")
         st.markdown("**Prompt 差异**")
-        st.code("演示包保留请求 Prompt，但此页面不提供编辑或提交。", language="text")
+        old_prompt = old["snapshot"].get("prompt", "")
+        new_prompt = new["snapshot"].get("prompt", "")
+        prompt_diff = "\n".join(difflib.unified_diff(
+            old_prompt.splitlines(), new_prompt.splitlines(),
+            fromfile=old_id, tofile=new_id, lineterm="",
+        ))
+        st.code(prompt_diff or "基础 Prompt 相同。视觉输入、裁图或辅助指标的变化见上方请求摘要。", language="diff")
 
     with cost_tab:
         st.subheader("工程成本")
@@ -378,7 +450,10 @@ with regression_tab:
     ], width="content", hide_index=True)
 
     categories = sorted({item["category"] for item in comparison["details"]})
-    selected_categories = st.multiselect("账本筛选", categories, default=categories)
+    selected_categories = st.multiselect(
+        "账本筛选", categories, default=categories, format_func=category_label,
+        key=f"categories_{'dev' if is_dev else 'frozen_test'}_{old_id}_{new_id}",
+    )
     visible_items = [item for item in comparison["details"] if item["category"] in selected_categories]
     st.dataframe([
         {
@@ -394,7 +469,10 @@ with regression_tab:
 with evidence_tab:
     st.subheader("单条证据回放")
     evidence_ids = [row["sample_id"] for row in new_rows if row.get("sample") is not None]
-    selected_id = st.selectbox(f"{split_name} 图对", evidence_ids)
+    selected_id = st.selectbox(
+        f"{split_name} 图对", evidence_ids,
+        key=f"evidence_{'dev' if is_dev else 'frozen_test'}_{old_id}_{new_id}",
+    )
     before = next((row for row in old_rows if row["sample_id"] == selected_id), None)
     after = next((row for row in new_rows if row["sample_id"] == selected_id), None)
     selected_row = after or before

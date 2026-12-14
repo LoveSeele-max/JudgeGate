@@ -24,8 +24,18 @@
 ```bash
 export PYTHONPATH=src
 export JUDGEGATE_DEMO="$PWD/demo/judgegate_demo.json"
-.venv/bin/streamlit run apps/workbench.py --server.address 127.0.0.1
+.venv-demo/bin/streamlit run apps/workbench.py --server.address 127.0.0.1
 ```
+
+可使用只含演示依赖的环境打开页面。
+
+```bash
+python3.11 -m venv .venv-demo
+.venv-demo/bin/python -m pip install -e '.[demo]'
+```
+
+本阶段只验证 Linux、Python 3.11，未验证原生 Windows。
+该隔离环境使用已有离线依赖缓存完成安装，随后通过演示 AppTest 加载页面。
 
 演示导出由 `scripts/export_demo.py` 从真实运行记录生成，当前仓库中的导出只保留以下字段：
 
@@ -46,7 +56,7 @@ PYTHONPATH=src .venv/bin/python scripts/benchmark/summarize.py \
   --workspace "$BENCHMARK_WORKSPACE"
 ```
 
-单元测试 24 项通过。集成测试包含通用流水线、Dev 任务、证据、性能脚本和演示回放。没有设置 `JUDGEGATE_HISTORY_WORKSPACE` 时，固定历史快照测试明确跳过，其余测试通过。性能汇总输出 A/B/C/D 四组，结果与 `docs/WEEK3_PERFORMANCE.md` 一致。演示 AppTest 使用非固定 Run ID，加载期间请求数为 0。
+单元测试 24 项通过。集成测试 22 项通过。未设置 `JUDGEGATE_HISTORY_WORKSPACE` 时，固定历史快照测试不计入执行并明确跳过。设置该变量后，固定历史快照测试也通过。性能汇总输出 A/B/C/D 四组，结果与 `docs/WEEK3_PERFORMANCE.md` 一致。演示 AppTest 使用非固定 Run ID，加载期间请求数为 0。
 
 ## 许可和分发边界
 
