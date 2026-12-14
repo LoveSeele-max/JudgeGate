@@ -1,4 +1,4 @@
-"""Run or resume a judgment batch on a recorded Dev sample list."""
+"""Run or resume a judgment batch on a recorded evaluation sample list."""
 
 import fcntl
 import hashlib
@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import httpx2
 
-from judgegate.datasets.loader import load_inputs
+from judgegate.datasets.loader import load_inputs, split_index
 from judgegate.experiments import DEV_ARMS, prompt_revision
 from judgegate.llm.client import JudgeConfig, VllmJudge
 from judgegate.pipeline.evidence import CropTools
@@ -17,12 +17,19 @@ from judgegate.schemas import ToolEvidence
 from judgegate.storage import repository
 
 
-def cache_key(endpoint, deployment, payload):
-    key_data = json.dumps(
-        {"endpoint": endpoint.rstrip("/"), "deployment": deployment, "payload": payload},
-        sort_keys=True, separators=(",", ":"),
-    )
-    return hashlib.sha256(key_data.encode()).hexdigest()
+def cache_key(endpoint, deployment, payload, *, split="dev"):
+    key_data = {"endpoint": endpoint.rstrip("/"), "deployment": deployment, "payload": payload}
+    if split == "frozen_test":
+        key_data["split"] = split
+    encoded = json.dumps(key_data, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def require_split_unlock(split, unlock_frozen_test):
+    if split == "frozen_test" and not unlock_frozen_test:
+        raise ValueError("Frozen Test requires --unlock-frozen-test")
+    if split == "dev" and unlock_frozen_test:
+        raise ValueError("--unlock-frozen-test is only for Frozen Test runs")
 
 
 def new_run_id(arm, started):
@@ -30,20 +37,23 @@ def new_run_id(arm, started):
 
 
 def begin_run(db, *, data, endpoint, model, deployment, prompt, limit, arm="v1_direct", tools=None,
-              prompt_version=None):
+              prompt_version=None, split="dev", unlock_frozen_test=False):
+    require_split_unlock(split, unlock_frozen_test)
+    if split == "frozen_test" and limit is not None:
+        raise ValueError("Frozen Test requires the full index")
     started = datetime.now(timezone.utc)
     run_id = new_run_id(arm, started)
-    index = data / "indexes" / "dev" / "inputs.jsonl"
+    index = split_index(data, split)
     index_digest = hashlib.sha256(index.read_bytes()).hexdigest()
     samples = load_inputs(index)
-    if not samples or any(sample.split != "dev" for sample in samples.values()):
-        raise ValueError("expected a nonempty Week 1 Dev index")
+    if not samples or any(sample.split != split for sample in samples.values()):
+        raise ValueError(f"expected a nonempty {split} index")
     if limit is not None and limit > len(samples):
         raise ValueError(f"requested {limit} samples, but the Dev index has {len(samples)}")
     config = JudgeConfig(dataset_root=data, model=model, prompt=prompt)
     snapshot = {
         "arm": arm,
-        "split": "dev",
+        "split": split,
         "started_at": started.isoformat(),
         "dataset_root": str(data),
         "index_sha256": index_digest,
@@ -62,10 +72,11 @@ def begin_run(db, *, data, endpoint, model, deployment, prompt, limit, arm="v1_d
     return run_id
 
 
-def execute_run(db, workspace, run_id, *, api_key=None, on_result=None):
+def execute_run(db, workspace, run_id, *, api_key=None, on_result=None, unlock_frozen_test=False):
     snapshot = repository.run_snapshot(db, run_id)
-    if snapshot.get("split") != "dev" or snapshot.get("arm") not in DEV_ARMS:
-        raise ValueError("only supported Dev runs can be executed")
+    if snapshot.get("arm") not in DEV_ARMS:
+        raise ValueError("unsupported judgment arm")
+    require_split_unlock(snapshot.get("split"), unlock_frozen_test)
     directory = workspace / "runs" / run_id
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / ".lock").open("a") as lock:
@@ -78,14 +89,17 @@ def execute_run(db, workspace, run_id, *, api_key=None, on_result=None):
 
 def _execute(db, workspace, run_id, snapshot, api_key, on_result):
     data = Path(snapshot["dataset_root"])
-    index = data / "indexes" / "dev" / "inputs.jsonl"
+    split = snapshot["split"]
+    index = split_index(data, split)
     if hashlib.sha256(index.read_bytes()).hexdigest() != snapshot["index_sha256"]:
-        raise ValueError("Dev index changed since the start of this run")
+        raise ValueError(f"{split} index changed since the start of this run")
     samples = load_inputs(index)
     if not snapshot["sample_ids"] or any(
-        sample_id not in samples or samples[sample_id].split != "dev" for sample_id in snapshot["sample_ids"]
+        sample_id not in samples or samples[sample_id].split != split for sample_id in snapshot["sample_ids"]
     ):
-        raise ValueError("run contains a sample outside the Dev index")
+        raise ValueError(f"run contains a sample outside the {split} index")
+    if split == "frozen_test" and snapshot["sample_ids"] != list(samples):
+        raise ValueError("Frozen Test requires the full index in recorded order")
     completed = repository.saved_samples(db, run_id)
     config = JudgeConfig(
         dataset_root=data, model=snapshot["model"], prompt=snapshot["prompt"],
@@ -125,7 +139,7 @@ def _evaluate(db, run_id, sample, judge, config, snapshot, tools):
             key=None, hit=False, request_count=0,
         )
         return "ERROR"
-    key = cache_key(snapshot["endpoint"], snapshot["deployment"], request.payload)
+    key = cache_key(snapshot["endpoint"], snapshot["deployment"], request.payload, split=snapshot["split"])
     cached = repository.cached_result(db, key)
     if cached is None:
         result = judge.send(sample.sample_id, request, config.max_attempts).model_dump(mode="json")

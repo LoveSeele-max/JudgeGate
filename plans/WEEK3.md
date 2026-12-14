@@ -6,23 +6,19 @@
 
 ## 1. 冻结前检查，约 2–3 小时
 
-- [ ] 在服务器跑单元、集成和真实端到端测试。检查坏图、超时、解析失败、空 mask、缓存失效、续跑和标签隔离均有覆盖。
-- [ ] 检查 Dev 与留出集图片无交叉，公开标签与图对 ID 一一对应，未计分项原因已记录。留出集尚无裁判请求。核对 `manifest.json`、来源 revision 与输入和标签摘要。
-- [ ] 保存实际依赖版本、Git 提交、配置、模型部署标识、图片布局、提示模板和工具权重摘要。确认提交中无私有地址配置、凭据、数据库或原始图片。演示使用可公开展示的 Subjects2k 样本，并标明来源。
-- [ ] 在 Dev 试跑一次完整命令，确认两次运行引用的历史产物不会相互覆盖。
+结果见 [Week 3 冻结前检查](../docs/WEEK3_PREFLIGHT.md)。
+
+- [x] 在服务器跑单元、集成和工作台测试，用模拟模型核验留出评测流程。
+- [x] 核对两份输入和标签 ID、图片摘要和来源 revision，验证留出集正式运行数为零。
+- [x] 记录当前 Git 和依赖版本、历史快照配置、Prompt 与工具权重摘要。
+- [x] 在真实 Dev 的隔离副本执行完整 V3 批次，核验缓存复用和历史证据完整性。
 
 ## 2. 正式回归，约 2–3 小时
 
-- [ ] 用已通过多图验证的同一个端点运行各版本。以下是第一周拟定的服务器命令。V4 仅在工具就绪时纳入比较，记录每次实际 `run_id`。
-
-```bash
-python scripts/run_batch.py --split frozen_test --arm v1_direct --unlock-frozen-test
-python scripts/run_batch.py --split frozen_test --arm v3_crop_only --unlock-frozen-test
-python scripts/run_batch.py --split frozen_test --arm v4_crop_metric --unlock-frozen-test
-```
+- [ ] 用已通过多图验证的同一个端点运行各版本。按[冻结前检查中的正式命令](../docs/WEEK3_PREFLIGHT.md#下一阶段正式命令)设置工作区、模型与部署标识。V4 仅在工具就绪时纳入比较，记录每次实际 `run_id`。
 
 - [ ] 每版预测落库后通过 `sample_id` 自动关联官方 `binary_label`。核对总数、有效输出、失败和降级。网络中断按原配置续跑，保留第一次错误。推理失败不要手工改模型响应。若服务端模型变化，记录原因并分开处理两批结果。
-- [ ] 用 `python scripts/compare_runs.py --base-run OLD_ID --new-run NEW_ID` 分别比较 V1→V3 和 V3→V4。将占位 ID 换成对应运行值。记录新增漏放、误拦和共同错误，举例说明。
+- [ ] 用 `.venv/bin/python scripts/compare_runs.py --old OLD_ID --new NEW_ID` 分别比较 V1→V3 和 V3→V4。将占位 ID 换成对应运行值。记录新增漏放、误拦和共同错误，举例说明。
 - [ ] 留出结果用于报告。新想到的修复放入下一版待办，在 Dev 验证。若没有可用视觉端点，交付回放和测试记录并注明真实评测尚未完成。
 
 ## 3. 写一两页 `EVAL_REPORT.md`，约 3–4 小时

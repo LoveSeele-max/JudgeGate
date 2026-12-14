@@ -1,15 +1,20 @@
 """Read saved Dev runs and enrich their predictions with external labels."""
 
+import hashlib
 import json
 from pathlib import Path
 
-from judgegate.datasets.loader import load_inputs
+from judgegate.datasets.loader import load_inputs, split_index
 from judgegate.metrics.evaluation import align_predictions, load_external_labels
 from judgegate.storage import repository
 
 
 def comparison_scope(old_snapshot, old_rows, new_snapshot, new_rows):
     """Compare a scoped web rerun on the requested samples shared with its baseline."""
+    if old_snapshot["split"] != new_snapshot["split"]:
+        raise ValueError("cannot compare runs from different splits")
+    if old_snapshot["split"] == "frozen_test" and old_snapshot["index_sha256"] != new_snapshot["index_sha256"]:
+        raise ValueError("Frozen Test runs must have the same input index digest")
     if not new_snapshot.get("web_job_key"):
         return old_rows, new_rows
     old_ids, new_ids = set(old_snapshot["sample_ids"]), set(new_snapshot["sample_ids"])
@@ -20,14 +25,24 @@ def comparison_scope(old_snapshot, old_rows, new_snapshot, new_rows):
 
 def run_rows(db, run_id: str, data_root: Path) -> tuple[dict, list[dict]]:
     snapshot = repository.run_snapshot(db, run_id)
-    if snapshot.get("split") != "dev":
-        raise ValueError("Week 2 scoring is limited to Dev runs")
-    label_path = data_root / "indexes" / "dev" / "labels_external.jsonl"
+    split = snapshot["split"]
+    index = split_index(data_root, split)
+    if split == "frozen_test":
+        finished = db.execute("SELECT finished_at FROM runs WHERE run_id = ?", (run_id,)).fetchone()[0]
+        if not finished or repository.saved_samples(db, run_id) != set(snapshot["sample_ids"]):
+            raise ValueError("Frozen Test results are available only after the batch finishes")
+        if hashlib.sha256(index.read_bytes()).hexdigest() != snapshot["index_sha256"]:
+            raise ValueError("Frozen Test input index digest differs from the run snapshot")
+    samples = load_inputs(index)
+    if split == "frozen_test" and (
+        snapshot["sample_ids"] != list(samples) or any(sample.split != split for sample in samples.values())
+    ):
+        raise ValueError("Frozen Test results must cover the full index")
+    label_path = index.with_name("labels_external.jsonl")
     try:
         labels = load_external_labels(label_path)
     except FileNotFoundError:
         labels = None
-    samples = load_inputs(data_root / "indexes" / "dev" / "inputs.jsonl")
     saved = db.execute(
         "SELECT sample_id, status, request, result, cache_hit, request_count FROM run_results WHERE run_id = ? ORDER BY sample_id",
         (run_id,),
@@ -53,28 +68,26 @@ def run_rows(db, run_id: str, data_root: Path) -> tuple[dict, list[dict]]:
     return snapshot, align_predictions(predictions, labels)
 
 
-def complete_dev_runs(db, data_root: Path, *, include_web_single=False) -> list[dict]:
-    """List finished full Dev batches and optionally finished single-sample web jobs."""
-    expected_dev_ids = set(load_inputs(data_root / "indexes" / "dev" / "inputs.jsonl"))
+def complete_runs(db, data_root: Path, *, split="dev", include_web_single=False) -> list[dict]:
+    """List finished full batches and optionally finished single-sample Dev jobs."""
+    index = split_index(data_root, split)
     records = db.execute(
         """SELECT run_id, snapshot, finished_at FROM runs
-           WHERE finished_at IS NOT NULL AND json_extract(snapshot, '$.split') = 'dev'
-           ORDER BY run_id DESC"""
+           WHERE finished_at IS NOT NULL AND json_extract(snapshot, '$.split') = ?
+           ORDER BY run_id DESC""",
+        (split,),
     ).fetchall()
+    if not records:
+        return []
+    expected_ids = set(load_inputs(index))
     complete = []
     for record in records:
         snapshot = json.loads(record["snapshot"])
-        expected_ids = snapshot.get("sample_ids") or []
-        saved_ids = {
-            row["sample_id"]
-            for row in db.execute(
-                "SELECT sample_id FROM run_results WHERE run_id = ?", (record["run_id"],)
-            )
-        }
-        expected = set(expected_ids)
-        full = expected == expected_dev_ids
-        web_single = include_web_single and snapshot.get("web_job_key") and len(expected) == 1
-        if not expected or not expected <= expected_dev_ids or saved_ids != expected or not (full or web_single):
+        saved_ids = repository.saved_samples(db, record["run_id"])
+        expected = set(snapshot["sample_ids"])
+        full = expected == expected_ids
+        web_single = split == "dev" and include_web_single and snapshot.get("web_job_key") and len(expected) == 1
+        if not expected or not expected <= expected_ids or saved_ids != expected or not (full or web_single):
             continue
         _, rows = run_rows(db, record["run_id"], data_root)
         complete.append({
@@ -85,6 +98,10 @@ def complete_dev_runs(db, data_root: Path, *, include_web_single=False) -> list[
             "rows": rows,
         })
     return complete
+
+
+def complete_dev_runs(db, data_root: Path, *, include_web_single=False) -> list[dict]:
+    return complete_runs(db, data_root, include_web_single=include_web_single)
 
 
 def run_costs(rows: list[dict]) -> dict:

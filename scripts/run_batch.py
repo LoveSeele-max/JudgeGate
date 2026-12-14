@@ -1,4 +1,4 @@
-"""Run or resume a Week 1 Dev batch."""
+"""Run or resume a Dev or explicitly unlocked Frozen Test batch."""
 
 import argparse
 import json
@@ -6,6 +6,7 @@ import os
 import time
 from pathlib import Path
 
+from judgegate.datasets.loader import EVAL_SPLITS
 from judgegate.experiments import BASE_PROMPT_VERSION, DEV_ARMS
 from judgegate.llm.client import DEFAULT_PROMPT
 from judgegate.pipeline.evidence import digest, dino_fingerprint
@@ -16,7 +17,8 @@ from judgegate.storage.repository import open_database
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=os.environ.get("JUDGEGATE_WORKSPACE"))
-    parser.add_argument("--split", choices=["dev"])
+    parser.add_argument("--split", choices=EVAL_SPLITS)
+    parser.add_argument("--unlock-frozen-test", action="store_true", help="authorize a Frozen Test run or resume")
     parser.add_argument("--arm", choices=DEV_ARMS)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--resume", metavar="RUN_ID")
@@ -36,7 +38,12 @@ def main():
         args.split, args.arm, args.limit, args.base_url, args.model, args.deployment, args.prompt_file,
         args.crop_padding is not None,
     )):
-        parser.error("--resume reads the original run settings; supply only --workspace and --resume")
+        parser.error("--resume reads the original run settings; add --unlock-frozen-test for a holdout run")
+    if not args.resume:
+        if args.unlock_frozen_test != (args.split == "frozen_test"):
+            parser.error("use --split frozen_test and --unlock-frozen-test together")
+        if args.split == "frozen_test" and args.limit is not None:
+            parser.error("Frozen Test requires the full index; omit --limit")
 
     workspace = args.workspace.expanduser().resolve()
     started = time.monotonic()
@@ -77,14 +84,18 @@ def main():
                     endpoint=endpoint, model=model, deployment=args.deployment or model,
                     prompt=prompt, limit=args.limit, arm=arm, tools=tools,
                     prompt_version=None if args.prompt_file else BASE_PROMPT_VERSION,
+                    split=args.split or "dev", unlock_frozen_test=args.unlock_frozen_test,
                 )
             print(json.dumps({"run_id": run_id}), flush=True)
             summary = execute_run(
                 db, workspace, run_id, api_key=os.environ.get("JUDGEGATE_API_KEY"),
                 on_result=lambda sample_id, status: print(f"{sample_id} {status}", flush=True),
+                unlock_frozen_test=args.unlock_frozen_test,
             )
     except KeyboardInterrupt:
-        print(f"Interrupted. Resume with --resume {run_id}", flush=True)
+        if run_id:
+            unlock = " --unlock-frozen-test" if args.unlock_frozen_test else ""
+            print(f"Interrupted. Resume with --resume {run_id}{unlock}", flush=True)
         return 130
     except (OSError, ValueError) as error:
         parser.error(str(error))

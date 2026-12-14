@@ -18,7 +18,7 @@ Day 0 从 [Subjects2k 数据卡](https://huggingface.co/datasets/chaenayo/Subjec
 | Frozen Test | 10 | 20 | 第三周正式版本回归评测 |
 | 合计 | 30 | 60 | 首批项目数据 |
 
-首批数据位于外部工作区的 `datasets/subjects2k/week1/`。其中 `indexes/dev/` 与 `indexes/frozen_test/` 各自保存输入和标签索引，`manifests/split_manifest.json` 记录归属与索引哈希。当前批处理入口仅开放 Dev。
+首批数据位于外部工作区的 `datasets/subjects2k/week1/`。其中 `indexes/dev/` 与 `indexes/frozen_test/` 各自保存输入和标签索引，`manifests/split_manifest.json` 记录归属与索引哈希。正式留出评测需要从 CLI 显式解锁，见 [Week 3 冻结前检查](WEEK3_PREFLIGHT.md)。
 
 首次导入时从项目根目录执行
 

@@ -16,7 +16,7 @@ from PIL import Image
 from streamlit.testing.v1 import AppTest
 
 from judgegate.metrics.evaluation import binary_metrics
-from judgegate.metrics.runs import run_costs, run_rows
+from judgegate.metrics.runs import complete_runs, run_costs, run_rows
 from judgegate.pipeline.dev_jobs import dev_data, retry_failed_job, submit_rerun, web_jobs, worker_active
 from judgegate.pipeline.runner import begin_run, execute_run
 from judgegate.storage import repository
@@ -65,6 +65,7 @@ class DevJobTests(unittest.TestCase):
         self.labels = self.index / "labels_external.jsonl"
         self.database = self.workspace / "db" / "judgegate.sqlite"
         server = ThreadingHTTPServer(("127.0.0.1", 0), MockModel)
+        self.endpoint = f"http://127.0.0.1:{server.server_port}/v1"
         server.requests = []
         server.unavailable_images = set()
         self.unavailable_images = server.unavailable_images
@@ -76,7 +77,7 @@ class DevJobTests(unittest.TestCase):
         self.addCleanup(self.wait_for_workers)
         with repository.open_database(self.database) as db:
             self.baseline = begin_run(
-                db, data=self.data, endpoint=f"http://127.0.0.1:{server.server_port}/v1",
+                db, data=self.data, endpoint=self.endpoint,
                 model="mock-model", deployment="mock-deployment", prompt="Compare subjects", limit=None,
             )
             self.assertEqual(execute_run(db, self.workspace, self.baseline)["requests"], 2)
@@ -223,7 +224,7 @@ class DevJobTests(unittest.TestCase):
             repository.create_run(db, "frozen-fixture", {
                 **snapshot, "split": "frozen_test", "web_job_key": "frozen-fixture",
             })
-            with self.assertRaisesRegex(ValueError, "only supported Dev"):
+            with self.assertRaisesRegex(ValueError, "requires --unlock-frozen-test"):
                 execute_run(db, self.workspace, "frozen-fixture")
         with self.assertRaisesRegex(ValueError, "Dev"):
             submit_rerun(self.workspace, "frozen-fixture", "Compare subjects")
@@ -232,6 +233,81 @@ class DevJobTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Dev"):
             submit_rerun(self.workspace, self.baseline, "Compare subjects", "frozen-only")
         self.assertEqual(len(self.requests), 2)
+
+    def test_frozen_cli_unlock_resume_comparison_and_readonly_workbench(self):
+        root = Path(__file__).resolve().parents[2]
+        holdout = self.index.with_name("frozen_test")
+        holdout.mkdir()
+        sample = json.loads((self.index / "inputs.jsonl").read_text().splitlines()[0])
+        sample.update(sample_id="mock-held-out", pair_id="mock-held-out", split="frozen_test")
+        # Identical bytes in this synthetic case exercise cache isolation across splits.
+        (holdout / "inputs.jsonl").write_text(json.dumps(sample) + "\n")
+        self.labels.write_text('{"sample_id":"a","binary_label":1}\n{"sample_id":"b","binary_label":1}\n')
+
+        def cli(script, *args):
+            return subprocess.run(
+                [sys.executable, str(root / "scripts" / script), "--workspace", str(self.workspace), *args],
+                capture_output=True, text=True, timeout=20,
+            )
+
+        options = ("--split", "frozen_test", "--base-url", self.endpoint, "--model", "mock-model",
+                   "--deployment", "mock-deployment")
+        prompt_file = self.workspace / "fixture-prompt.txt"
+        prompt_file.write_text("Compare subjects")
+        options += ("--prompt-file", str(prompt_file))
+        denied = cli("run_batch.py", *options)
+        self.assertEqual(denied.returncode, 2)
+        self.assertIn("--unlock-frozen-test", denied.stderr)
+        limited = cli("run_batch.py", *options, "--unlock-frozen-test", "--limit", "1")
+        self.assertEqual(limited.returncode, 2)
+        self.assertEqual(len(self.requests), 2)
+        with repository.open_database(self.database, readonly=True) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM runs").fetchone()[0], 1)
+
+        def run_frozen():
+            result = cli("run_batch.py", *options, "--unlock-frozen-test")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = result.stdout.splitlines()
+            return json.loads(lines[0])["run_id"], json.loads(lines[-1])
+
+        first, original = run_frozen()  # No label file exists during mock inference.
+        second, cached = run_frozen()
+        self.assertNotEqual(first, second)
+        self.assertEqual((original["requests"], cached["requests"], cached["cache_hits"]), (1, 0, 1))
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.requests[0], self.requests[-1])
+        self.assertEqual(cli("run_batch.py", "--resume", first).returncode, 2)
+        self.assertEqual(cli("run_batch.py", "--resume", first, "--unlock-frozen-test").returncode, 0)
+        self.assertEqual(len(self.requests), 3)
+
+        crossed = cli("compare_runs.py", "--old", self.baseline, "--new", first)
+        self.assertEqual(crossed.returncode, 2)
+        self.assertIn("different splits", crossed.stderr)
+        (holdout / "labels_external.jsonl").write_text('{"sample_id":"mock-held-out","binary_label":0}\n')
+        compared = cli("compare_runs.py", "--old", first, "--new", second)
+        self.assertEqual(compared.returncode, 0, compared.stderr)
+        self.assertIn("# Frozen Test 回归报告", compared.stdout)
+        self.assertIn("| Accuracy | 0.000 | 0.000 |", compared.stdout)
+        with repository.open_database(self.database) as db:
+            snapshot = repository.run_snapshot(db, first)
+            repository.create_run(db, "unfinished-holdout", snapshot)
+            with self.assertRaisesRegex(ValueError, "after the batch finishes"):
+                run_rows(db, "unfinished-holdout", self.data)
+            self.assertEqual({run["run_id"] for run in complete_runs(db, self.data, split="frozen_test")}, {first, second})
+
+        before = self.database.read_bytes()
+        with patch.dict(os.environ, {"JUDGEGATE_WORKSPACE": str(self.workspace)}):
+            app = AppTest.from_file(str(root / "apps/workbench.py")).run()
+            next(item for item in app.selectbox if item.label == "数据划分").set_value("Frozen Test").run()
+            self.assertFalse(app.exception)
+            self.assertNotIn("实验运行", [tab.label for tab in app.tabs])
+            self.assertFalse(app.button)
+            self.assertEqual(set(app.dataframe[0].value["Run ID"]), {first, second})
+            self.assertEqual(app.dataframe[0].value.iloc[0]["Accuracy"], "0.0%")
+            next(item for item in app.selectbox if item.label == "数据划分").set_value("Dev").run()
+            self.assertIn("实验运行", [tab.label for tab in app.tabs])
+        self.assertEqual(self.database.read_bytes(), before)
+        self.assertEqual(len(self.requests), 3)
 
     def test_missing_labels_preserve_replay_and_restore_scoring(self):
         root = Path(__file__).resolve().parents[2]

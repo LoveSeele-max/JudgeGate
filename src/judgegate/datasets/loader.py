@@ -4,6 +4,14 @@ from pathlib import Path
 
 from judgegate.schemas import EvalSample
 
+EVAL_SPLITS = ("dev", "frozen_test")
+
+
+def split_index(data: Path, split: str) -> Path:
+    if split not in EVAL_SPLITS:
+        raise ValueError("unsupported evaluation split")
+    return data / "indexes" / split / "inputs.jsonl"
+
 
 def load_inputs(path: Path) -> dict[str, EvalSample]:
     with path.open(encoding="utf-8") as stream:

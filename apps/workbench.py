@@ -1,4 +1,4 @@
-"""Streamlit workbench for Dev experiments and evidence replay."""
+"""Streamlit workbench for Dev experiments and read-only evaluation replay."""
 
 import difflib
 import json
@@ -16,7 +16,7 @@ from judgegate.metrics.evaluation import (
     binary_metrics,
     compare_predictions,
 )
-from judgegate.metrics.runs import comparison_scope, complete_dev_runs, run_costs
+from judgegate.metrics.runs import comparison_scope, complete_runs, run_costs
 from judgegate.pipeline.dev_jobs import dev_data, retry_failed_job, start_worker, submit_rerun, web_jobs, worker_active
 from judgegate.storage.repository import open_database
 
@@ -136,8 +136,8 @@ def job_progress(workspace, database_path):
                 st.error(f"启动失败 · {error}")
 
 
-st.set_page_config(page_title="JudgeGate · Dev 回归工作台", layout="wide")
-st.title("JudgeGate · Dev 回归工作台")
+st.set_page_config(page_title="JudgeGate · 回归工作台", layout="wide")
+st.title("JudgeGate · 回归工作台")
 
 workspace_value = os.environ.get("JUDGEGATE_WORKSPACE")
 if not workspace_value:
@@ -151,15 +151,17 @@ if not database_path.is_file():
     st.error(f"运行数据库不存在：{database_path}")
     st.stop()
 
+split_name = st.sidebar.selectbox("数据划分", ["Dev", "Frozen Test"])
+is_dev = split_name == "Dev"
 try:
     with open_database(database_path, readonly=True) as db:
-        runs = complete_dev_runs(db, data_root, include_web_single=True)
+        runs = complete_runs(db, data_root, split="dev" if is_dev else "frozen_test", include_web_single=is_dev)
 except (OSError, sqlite3.Error, ValueError) as error:
-    st.error(f"读取 Dev 运行失败：{error}")
+    st.error(f"读取 {split_name} 运行失败：{error}")
     st.stop()
 
 if not runs:
-    st.info("没有已完成且结果齐全的 Dev 批次。")
+    st.info(f"没有已完成且结果齐全的 {split_name} 批次。")
     st.stop()
 
 run_by_id = {run["run_id"]: run for run in runs}
@@ -173,7 +175,7 @@ for key, default in (("old_run", default_old), ("new_run", default_new)):
     if st.session_state.get(key) not in run_by_id:
         st.session_state[key] = default
 
-st.sidebar.caption("Dev 运行对比")
+st.sidebar.caption(f"{split_name} 运行对比" if is_dev else "Frozen Test · 只读")
 old_id = st.sidebar.selectbox(
     "回归基线", run_ids, key="old_run",
     format_func=lambda run_id: f"{run_id} · {run_description(run_id, run_by_id[run_id]['snapshot'])}",
@@ -183,19 +185,24 @@ new_id = st.sidebar.selectbox(
     format_func=lambda run_id: f"{run_id} · {run_description(run_id, run_by_id[run_id]['snapshot'])}",
 )
 old_run, new_run = run_by_id[old_id], run_by_id[new_id]
-old_rows, new_rows = comparison_scope(old_run["snapshot"], old_run["rows"], new_run["snapshot"], new_run["rows"])
+try:
+    old_rows, new_rows = comparison_scope(old_run["snapshot"], old_run["rows"], new_run["snapshot"], new_run["rows"])
+except ValueError as error:
+    st.error(str(error))
+    st.stop()
 comparison = compare_predictions(old_rows, new_rows)
 counts = comparison["counts"]
 
-overview_tab, regression_tab, evidence_tab, cost_tab, jobs_tab = st.tabs(
-    ["实验总览", "版本回归", "证据回放", "工程成本", "实验运行"]
-)
+tabs = ["实验总览", "版本回归", "证据回放", "工程成本"]
+if is_dev:
+    tabs.append("实验运行")
+overview_tab, regression_tab, evidence_tab, cost_tab, *job_tabs = st.tabs(tabs)
 
 if any(row["missing_reason"] == "missing_external_label_file" for row in new_rows):
     st.warning("未计分 · " + LABEL_MISSING_REASONS["missing_external_label_file"])
 
 with overview_tab:
-    st.subheader("完整 Dev 批次")
+    st.subheader(f"完整 {split_name} 批次")
     full_runs = [run for run in runs if run["full"]]
     st.caption(f"加载 {len(full_runs)} 组完整批次。")
     summary_rows = []
@@ -228,7 +235,7 @@ with regression_tab:
     st.subheader("回归账本")
     st.caption(f"有效配对 {counts['comparable']} · 新版严格成功 {counts['strict_new_success']}/{len(new_rows)}")
     if old_run["snapshot"]["index_sha256"] != new_run["snapshot"]["index_sha256"]:
-        st.warning("两版的 Dev 输入摘要不同，请核对数据版本。")
+        st.warning("两版的输入摘要不同，请核对数据版本。")
     with st.expander("运行配置与耗时"):
         settings = []
         for run, rows in ((old_run, old_rows), (new_run, new_rows)):
@@ -268,7 +275,7 @@ with regression_tab:
 with evidence_tab:
     st.subheader("单条证据回放")
     evidence_ids = [row["sample_id"] for row in new_rows if row.get("sample") is not None]
-    selected_id = st.selectbox("Dev 图对", evidence_ids)
+    selected_id = st.selectbox(f"{split_name} 图对", evidence_ids)
     before = next((row for row in old_rows if row["sample_id"] == selected_id), None)
     after = next((row for row in new_rows if row["sample_id"] == selected_id), None)
     selected_row = after or before
@@ -355,6 +362,7 @@ with cost_tab:
     st.dataframe(cost_rows, width="stretch", hide_index=True)
     st.caption("请求、Token 和延迟仅计入本次实际发出的 VLM 尝试。缓存复用不重复计费。延迟为记录的单次 VLM 尝试耗时，不含本地工具处理。")
 
-with jobs_tab:
-    rerun_form(workspace, run_by_id)
-    job_progress(workspace, database_path)
+if job_tabs:
+    with job_tabs[0]:
+        rerun_form(workspace, run_by_id)
+        job_progress(workspace, database_path)

@@ -1,4 +1,4 @@
-"""Compare two saved Dev runs against the public Subjects2k labels."""
+"""Compare two saved runs from the same split against public Subjects2k labels."""
 
 import argparse
 import json
@@ -14,7 +14,7 @@ from judgegate.metrics.evaluation import (
     compare_predictions,
 )
 from judgegate.metrics.runs import comparison_scope, run_rows
-from judgegate.storage.repository import open_database
+from judgegate.storage.repository import open_database, run_snapshot
 
 
 def main() -> int:
@@ -30,6 +30,8 @@ def main() -> int:
     data = workspace / "datasets" / "subjects2k" / "week1"
     try:
         with open_database(workspace / "db" / "judgegate.sqlite", readonly=True) as db:
+            if run_snapshot(db, args.old)["split"] != run_snapshot(db, args.new)["split"]:
+                raise ValueError("cannot compare runs from different splits")
             old_snapshot, old_rows = run_rows(db, args.old, data)
             new_snapshot, new_rows = run_rows(db, args.new, data)
             old_rows, new_rows = comparison_scope(old_snapshot, old_rows, new_snapshot, new_rows)
@@ -39,7 +41,7 @@ def main() -> int:
     old_metrics, new_metrics = binary_metrics(old_rows), binary_metrics(new_rows)
     counts = comparison["counts"]
     lines = [
-        "# Dev 回归报告", "",
+        f"# {'Dev' if new_snapshot['split'] == 'dev' else 'Frozen Test'} 回归报告", "",
         f"| 指标 | {args.old} | {args.new} |", "|---|---:|---:|",
         f"| 版本 | {run_description(args.old, old_snapshot)} | {run_description(args.new, new_snapshot)} |",
         f"| Prompt | {json.dumps(old_snapshot['prompt'], ensure_ascii=False)} | {json.dumps(new_snapshot['prompt'], ensure_ascii=False)} |",
