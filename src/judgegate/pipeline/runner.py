@@ -5,6 +5,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter
 from uuid import uuid4
 
 import httpx2
@@ -72,7 +73,7 @@ def begin_run(db, *, data, endpoint, model, deployment, prompt, limit, arm="v1_d
     return run_id
 
 
-def execute_run(db, workspace, run_id, *, api_key=None, on_result=None, unlock_frozen_test=False):
+def execute_run(db, workspace, run_id, *, api_key=None, on_result=None, on_timing=None, unlock_frozen_test=False):
     snapshot = repository.run_snapshot(db, run_id)
     if snapshot.get("arm") not in DEV_ARMS:
         raise ValueError("unsupported judgment arm")
@@ -84,10 +85,10 @@ def execute_run(db, workspace, run_id, *, api_key=None, on_result=None, unlock_f
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError(f"run is already active: {run_id}") from error
-        return _execute(db, workspace, run_id, snapshot, api_key, on_result)
+        return _execute(db, workspace, run_id, snapshot, api_key, on_result, on_timing)
 
 
-def _execute(db, workspace, run_id, snapshot, api_key, on_result):
+def _execute(db, workspace, run_id, snapshot, api_key, on_result, on_timing):
     data = Path(snapshot["dataset_root"])
     split = snapshot["split"]
     index = split_index(data, split)
@@ -116,7 +117,14 @@ def _execute(db, workspace, run_id, snapshot, api_key, on_result):
         for sample_id in snapshot["sample_ids"]:
             if sample_id in completed:
                 continue
-            status = _evaluate(db, run_id, samples[sample_id], judge, config, snapshot, tools)
+            if on_timing is None:
+                status = _evaluate(db, run_id, samples[sample_id], judge, config, snapshot, tools)
+            else:
+                started = perf_counter()
+                try:
+                    status = _evaluate(db, run_id, samples[sample_id], judge, config, snapshot, tools)
+                finally:
+                    on_timing(run_id, sample_id, perf_counter() - started)
             if on_result is not None:
                 on_result(sample_id, status)
     return repository.complete_run(db, run_id, datetime.now(timezone.utc).isoformat())

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from judgegate.datasets.loader import EVAL_SPLITS
@@ -27,6 +28,7 @@ def main():
     parser.add_argument("--deployment", help="Change this value when replacing a model behind the same endpoint")
     parser.add_argument("--prompt-file", type=Path)
     parser.add_argument("--crop-padding", type=float)
+    parser.add_argument("--timings-output", type=Path, help="new JSONL file for per-sample Dev timings")
     args = parser.parse_args()
     if args.workspace is None:
         parser.error("provide --workspace or set JUDGEGATE_WORKSPACE")
@@ -34,6 +36,8 @@ def main():
         parser.error("--limit must be positive")
     if args.crop_padding is not None and not 0 <= args.crop_padding <= 1:
         parser.error("--crop-padding must be between 0 and 1")
+    if args.timings_output is not None and (args.resume or args.split == "frozen_test"):
+        parser.error("--timings-output is only available for new Dev runs")
     if args.resume and any((
         args.split, args.arm, args.limit, args.base_url, args.model, args.deployment, args.prompt_file,
         args.crop_padding is not None,
@@ -49,7 +53,16 @@ def main():
     started = time.monotonic()
     run_id = args.resume
     try:
-        with open_database(workspace / "db" / "judgegate.sqlite") as db:
+        timing_output = (
+            args.timings_output.open("x", encoding="utf-8", buffering=1)
+            if args.timings_output is not None else nullcontext()
+        )
+        with timing_output as timings, open_database(workspace / "db" / "judgegate.sqlite") as db:
+            def record_timing(run_id, sample_id, elapsed_seconds):
+                timings.write(json.dumps({
+                    "run_id": run_id, "sample_id": sample_id, "elapsed_seconds": elapsed_seconds,
+                }) + "\n")
+
             if run_id is None:
                 endpoint = args.base_url or os.environ.get("VLLM_BASE_URL")
                 model = args.model or os.environ.get("VLLM_MODEL")
@@ -90,6 +103,7 @@ def main():
             summary = execute_run(
                 db, workspace, run_id, api_key=os.environ.get("JUDGEGATE_API_KEY"),
                 on_result=lambda sample_id, status: print(f"{sample_id} {status}", flush=True),
+                on_timing=record_timing if timings is not None else None,
                 unlock_frozen_test=args.unlock_frozen_test,
             )
     except KeyboardInterrupt:

@@ -141,7 +141,7 @@ st.title("JudgeGate · 回归工作台")
 
 workspace_value = os.environ.get("JUDGEGATE_WORKSPACE")
 if not workspace_value:
-    st.error("请设置 JUDGEGATE_WORKSPACE 指向 JudgeGate-day0 工作区。")
+    st.error("请设置 JUDGEGATE_WORKSPACE 指向外部工作区。")
     st.stop()
 
 workspace = Path(workspace_value).expanduser().resolve()
